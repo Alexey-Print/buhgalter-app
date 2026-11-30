@@ -6,7 +6,7 @@ import time
 import math
 import uuid
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from accounting import net_partners, JOURNAL_LIMIT, journal_balances, journal_entries, check_integrity, commit, creditor_is_referenced, number, money, ensure_ids, snapshot, restore, atomic_write, reverse_order, purchase_banner, clear_history, period_totals, prepare_android_storage, change_balance, payment_result, add_roll_log, printed_meters, consume_roll_for_order, roll_log_len, roll_log_trim, order_roll_color, parse_size, roll_length
+from accounting import net_partners, JOURNAL_LIMIT, journal_balances, journal_entries, check_integrity, commit, creditor_is_referenced, number, money, ensure_ids, snapshot, restore, atomic_write, reverse_order, purchase_banner, clear_history, period_totals, prepare_android_storage, change_balance, payment_result, add_roll_log, printed_meters, consume_roll_for_order, roll_log_len, roll_log_trim, order_roll_color, parse_size, roll_length, netting_by_day
 from datetime import datetime
 import transfer
 from collections import defaultdict
@@ -1746,6 +1746,23 @@ class ClientsScreen(Screen):
         content.add_widget(self.get_bottom_buttons(pop, cancel_text="ЗАКРЫТЬ"))
         pop.open()
 
+    def _with_netting_note(self, client, name_lbl):
+        """Имя + серая строка «зачтено сегодня: N ₽» (только в день взаимозачёта)."""
+        app = App.get_running_app()
+        today = datetime.now().strftime("%d.%m.%y")
+        amount = netting_by_day(app, client.get('cid')).get(today) if app else None
+        if not amount:
+            return name_lbl
+        box = BoxLayout(orientation='vertical', padding=[0, 14, 0, 14], spacing=0)
+        note = Label(text=f"[color=#9A9CA8]зачтено сегодня: {rub(amount)} \u20bd[/color]", markup=True,
+                     font_size='13sp', halign='left', valign='top', size_hint_y=0.38)
+        note.bind(size=lambda s, v: setattr(s, 'text_size', v))
+        name_lbl.valign = 'bottom'
+        name_lbl.size_hint_y = 0.62
+        box.add_widget(name_lbl)
+        box.add_widget(note)
+        return box
+
     def _build_client_row(self, i):
         app = App.get_running_app()
         client = app.clients[i]
@@ -1760,7 +1777,7 @@ class ClientsScreen(Screen):
         self._fit_font(lbl, max_sp=25, min_sp=13, fallback=f"[b][color=#FFFFFF]{n_orig}[/color][/b]")
         badge = self._debt_badge(f"{d_val} р" if d_num > 0 else "0", positive=(d_num > 0))
         click = ClickBox(orientation='horizontal', padding=[10, 0, 8, 0], spacing=8)
-        click.add_widget(lbl)
+        click.add_widget(self._with_netting_note(client, lbl))
         click.add_widget(badge)
         click.bind(on_release=lambda x, idx=i: self.on_client_click(idx))
         click.bind(pos=lambda *a: self._draw_tap_bg(click),
@@ -1788,7 +1805,7 @@ class ClientsScreen(Screen):
         self._fit_font(lbl, max_sp=25, min_sp=15)
         badge = self._debt_badge(f"{d_val} р", positive=(d_num_cr > 0))
         click = ClickBox(orientation='horizontal', padding=[10, 0, 8, 0], spacing=8)
-        click.add_widget(lbl)
+        click.add_widget(self._with_netting_note(c, lbl))
         click.add_widget(badge)
         click.bind(on_release=lambda x, i=idx: self.show_malevich_main_menu(i))
         click.bind(pos=lambda *a: self._draw_tap_bg(click),
@@ -2838,8 +2855,12 @@ class ClientsScreen(Screen):
             size_hint_y=None, height=30
         )
         lbl_dolg_cap.bind(width=lambda s, v: setattr(s, 'text_size', (v, None)))
+        lbl_net_note = Label(text="", markup=True, font_size='13sp', color=(0.6, 0.61, 0.66, 1),
+                             halign='left', valign='middle', size_hint_y=None, height=0)
+        lbl_net_note.bind(width=lambda s, v: setattr(s, 'text_size', (v, None)))
         left_box.add_widget(lbl_name)
         left_box.add_widget(lbl_dolg_cap)
+        left_box.add_widget(lbl_net_note)
         left_box.add_widget(Widget())
         lbl_total = Label(
             text="[b][color=#FFD54F]0 \u20bd[/color][/b]",
@@ -3026,6 +3047,19 @@ class ClientsScreen(Screen):
             grand_total = safe_float(client.get('debt', '0'))
             lbl_total.text = f"[b][color=#FFD54F]{rub(grand_total)} \u20bd[/color][/b]"
             _today = datetime.now().strftime("%d.%m.%y")
+            _net_days = netting_by_day(app, client.get('cid'))
+            _net_today = _net_days.get(_today)
+            if _net_today:
+                lbl_net_note.text = f"зачтено сегодня: {rub(_net_today)} \u20bd"
+                lbl_net_note.height = 30
+                left_box.spacing = 8
+                left_box.size_hint_x, lbl_total.size_hint_x = 0.64, 0.36
+            else:
+                lbl_net_note.text = ""
+                lbl_net_note.height = 0
+                left_box.spacing = 22
+                left_box.size_hint_x, lbl_total.size_hint_x = 0.42, 0.58
+            _net_day = _net_days.get(date_str)
             _dp = date_str.split('.')
             if len(_dp) == 3:
                 _mname = months_names.get(_dp[1], _dp[1])
@@ -3045,7 +3079,23 @@ class ClientsScreen(Screen):
             title_lbl.text = f"[color=#00FF00][b]{rub(day_total)} \u20bd[/b][/color]"
             meters_lbl.text = f"[color=#88CCFF]{format_num_simple(round(day_meters, 2))} м²[/color]" if day_meters > 0 else ""
 
-            if not filtered_items:
+            if _net_day:
+                _nrow = BoxLayout(size_hint_y=None, height=64, padding=[12, 4, 8, 4])
+                def _draw_net_bg(w, *a):
+                    w.canvas.before.clear()
+                    with w.canvas.before:
+                        Color(0.07, 0.2, 0.2, 1)
+                        RoundedRectangle(pos=w.pos, size=w.size, radius=[(12, 12)] * 4)
+                _nrow.bind(pos=_draw_net_bg, size=_draw_net_bg)
+                _nlbl = Label(text=f"[b][color=#5FE0C8]Взаимозачёт: {rub(_net_day)} \u20bd[/color][/b]  "
+                                   f"[color=#9AA4B4][size=12sp]погашено встречным долгом[/size][/color]",
+                              markup=True, font_size='14sp', halign='left', valign='middle')
+                _nlbl.bind(size=lambda s, v: setattr(s, 'text_size', (v[0], None)))
+                _nlbl.bind(texture_size=lambda s, ts, r=_nrow: setattr(r, 'height', max(64, ts[1] + 14)))
+                _nrow.add_widget(_nlbl)
+            if not filtered_items and _net_day:
+                list_layout.add_widget(_nrow)
+            elif not filtered_items:
                 empty = Label(text=f"[color=#5A6472]Нет записей за {date_str}[/color]",
                               markup=True, font_size='17sp', size_hint_y=None, height=140,
                               halign='center', valign='middle')
@@ -3124,6 +3174,9 @@ class ClientsScreen(Screen):
                     row.add_widget(ed_hold)
                     row.add_widget(del_btn)
                     list_layout.add_widget(row)
+
+            if filtered_items and _net_day:
+                list_layout.add_widget(_nrow)
 
             # комментарий к заказу этого дня — внизу рамки
             note_box.clear_widgets()

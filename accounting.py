@@ -752,3 +752,20 @@ def net_partners(app):
             creditor['debt'] = money(new_theirs)
             changed = True
     return changed
+
+
+def netting_by_day(app, cid):
+    """Сколько погашено взаимозачётом по карточке, по дням: {'30.11.26': 4229.0}.
+    Берётся из журнала (op 'взаимозачёт'); отмена зачёта (удаление заказа) вычитается."""
+    days = {}
+    if not cid:
+        return days
+    for e in getattr(app, 'journal', None) or []:
+        if e.get('cid') != cid or e.get('op') != 'взаимозачёт':
+            continue
+        t = str(e.get('t', ''))
+        if len(t) < 10:
+            continue
+        day = f"{t[8:10]}.{t[5:7]}.{t[2:4]}"
+        days[day] = days.get(day, 0.0) + float(_dec(e.get('was')) - _dec(e.get('now')))
+    return {d: round(v, 2) for d, v in days.items() if v > 0.004}
