@@ -1746,21 +1746,23 @@ class ClientsScreen(Screen):
         content.add_widget(self.get_bottom_buttons(pop, cancel_text="ЗАКРЫТЬ"))
         pop.open()
 
-    def _with_netting_note(self, client, name_lbl):
-        """Имя + серая строка «зачтено сегодня: N ₽» (только в день взаимозачёта)."""
+    def _with_netting_note(self, client, name_lbl, row=None):
+        """Имя + серая строка «зачтено: N ₽» (только в день взаимозачёта). Строка row при этом выше,
+        чтобы надпись помещалась и при крупном шрифте телефона."""
         app = App.get_running_app()
         today = datetime.now().strftime("%d.%m.%y")
         amount = netting_by_day(app, client.get('cid')).get(today) if app else None
         if not amount:
             return name_lbl
-        box = BoxLayout(orientation='vertical', padding=[0, 14, 0, 14], spacing=0)
-        note = Label(text=f"[color=#9A9CA8]зачтено сегодня: {rub(amount)} \u20bd[/color]", markup=True,
-                     font_size='13sp', halign='left', valign='top', size_hint_y=0.38)
+        box = BoxLayout(orientation='vertical', padding=[0, 6, 0, 8], spacing=0)
+        note = Label(text=f"[color=#9A9CA8]зачтено: {rub(amount)} \u20bd[/color]", markup=True,
+                     font_size='14sp', halign='left', valign='top', size_hint_y=None, height=_sp(20))
         note.bind(size=lambda s, v: setattr(s, 'text_size', v))
-        name_lbl.valign = 'bottom'
-        name_lbl.size_hint_y = 0.62
+        name_lbl.valign = 'middle'
         box.add_widget(name_lbl)
         box.add_widget(note)
+        if row is not None:
+            row.height = max(row.height, int(_sp(25) * 1.3 + _sp(20) + 18))
         return box
 
     def _build_client_row(self, i):
@@ -1777,7 +1779,7 @@ class ClientsScreen(Screen):
         self._fit_font(lbl, max_sp=25, min_sp=13, fallback=f"[b][color=#FFFFFF]{n_orig}[/color][/b]")
         badge = self._debt_badge(f"{d_val} р" if d_num > 0 else "0", positive=(d_num > 0))
         click = ClickBox(orientation='horizontal', padding=[10, 0, 8, 0], spacing=8)
-        click.add_widget(self._with_netting_note(client, lbl))
+        click.add_widget(self._with_netting_note(client, lbl, row))
         click.add_widget(badge)
         click.bind(on_release=lambda x, idx=i: self.on_client_click(idx))
         click.bind(pos=lambda *a: self._draw_tap_bg(click),
@@ -1805,7 +1807,7 @@ class ClientsScreen(Screen):
         self._fit_font(lbl, max_sp=25, min_sp=15)
         badge = self._debt_badge(f"{d_val} р", positive=(d_num_cr > 0))
         click = ClickBox(orientation='horizontal', padding=[10, 0, 8, 0], spacing=8)
-        click.add_widget(self._with_netting_note(c, lbl))
+        click.add_widget(self._with_netting_note(c, lbl, row))
         click.add_widget(badge)
         click.bind(on_release=lambda x, i=idx: self.show_malevich_main_menu(i))
         click.bind(pos=lambda *a: self._draw_tap_bg(click),
@@ -3050,7 +3052,7 @@ class ClientsScreen(Screen):
             _net_days = netting_by_day(app, client.get('cid'))
             _net_today = _net_days.get(_today)
             if _net_today:
-                lbl_net_note.text = f"зачтено сегодня: {rub(_net_today)} \u20bd"
+                lbl_net_note.text = f"зачтено: {rub(_net_today)} \u20bd"
                 lbl_net_note.height = 30
                 left_box.spacing = 8
                 left_box.size_hint_x, lbl_total.size_hint_x = 0.64, 0.36
@@ -3564,6 +3566,43 @@ class ClientsScreen(Screen):
         btn_box.add_widget(btn_ok)
         btn_box.add_widget(btn_del)
         content.add_widget(btn_box)
+
+        # материал исполнителя: МОЙ (мои рулоны у него — списываются метры) / ЕГО (только деньги ему)
+        content.add_widget(Label(text="Печатает на чьём материале:", font_size='18sp', color=(0.8, 0.8, 0.8, 1),
+                                 size_hint_y=None, height=30))
+        mat_box = BoxLayout(orientation='horizontal', spacing=10, size_hint_y=None, height=90)
+        btn_mine = RoundedButton(text="МОЙ", bold=True)
+        btn_his = RoundedButton(text="ЕГО", bold=True)
+
+        def _paint_mat():
+            his = bool(c.get('own_material'))
+            btn_his.bg_color = (0.2, 0.6, 0.4, 1) if his else (0.25, 0.28, 0.35, 1)
+            btn_mine.bg_color = (0.2, 0.6, 0.4, 1) if not his else (0.25, 0.28, 0.35, 1)
+            
+        def _set_mat(his):
+            if bool(c.get('own_material')) == his:
+                return
+            snap = snapshot(app)
+            if his:
+                c['own_material'] = True
+            else:
+                c.pop('own_material', None)
+            ok, message = commit(app, snap, 'материал исполнителя: ' + ('его' if his else 'мой'))
+            if not ok:
+                self._stub_popup('ИСПОЛНИТЕЛЬ', message)
+            _paint_mat()
+
+        btn_mine.bind(on_release=lambda x: _set_mat(False))
+        btn_his.bind(on_release=lambda x: _set_mat(True))
+        _paint_mat()
+        mat_box.add_widget(btn_mine)
+        mat_box.add_widget(btn_his)
+        content.add_widget(mat_box)
+        mat_hint = Label(text="ЕГО — мой рулон не трогается,\nвся разница идёт в прибыль",
+                         font_size='13sp', color=(0.6, 0.62, 0.68, 1), halign='center', valign='middle',
+                         size_hint_y=None, height=_sp(40))
+        mat_hint.bind(size=lambda s_, v: setattr(s_, 'text_size', v))
+        content.add_widget(mat_hint)
         content.add_widget(Widget(size_hint_y=None, height=10))
         content.add_widget(Label(text="[b]--- ИЛИ ДОБАВИТЬ НОВОГО ---[/b]", markup=True, font_size='18sp', size_hint_y=None, height=40, color=(0.7,0.7,0.7,1)))
         in_new = TextInput(background_normal='', background_active='', background_color=(0.17, 0.20, 0.27, 1), foreground_color=(1, 1, 1, 1), hint_text_color=(0.55, 0.6, 0.68, 1), cursor_color=(0.2, 0.75, 0.84, 1), hint_text="Имя нового (например: КОЗОВ)...", font_size='22sp', size_hint_y=None, height=90, multiline=False)
@@ -5487,6 +5526,8 @@ class ClientsScreen(Screen):
             if via_malevich and creditor_idx is not None:
                 hist_item['creditor_name'] = app.clients[creditor_idx].get('name')
                 hist_item['creditor_id'] = app.clients[creditor_idx]['cid']
+                if app.clients[creditor_idx].get('own_material'):
+                    hist_item['his_material'] = True      # печатал на своём: мой рулон не трогается
             c['history'].append(hist_item)
             c['debt'] = format_num_simple(safe_float(c.get('debt', 0)) + val)
             app.profit_correction = str(round(safe_float(app.profit_correction) - print_cost, 2))
@@ -5511,7 +5552,7 @@ class ClientsScreen(Screen):
                 app.clients[creditor_idx]['history'].append(m_hist_item)
             # Любой баннерный заказ гасит общий минус: сначала свой цвет, потом остаток — другой цвет
             is_banner_order = ("banner_white" in mode) or ("banner_black" in mode)
-            if is_banner_order and val > 0:
+            if is_banner_order and val > 0 and not hist_item.get('his_material'):
                 primary_idx = b_idx if "banner_white" in mode else black_idx
                 secondary_idx = black_idx if "banner_white" in mode else b_idx
                 # рулон окупается из того, что остаётся мне после оплаты исполнителю
@@ -6622,6 +6663,7 @@ class BusinessApp(App):
         self.migrate_oleg_black_2311()          # после основы журнала — чтобы +11 760 Олегу попало в журнал
         self.migrate_material_price()
         self.migrate_stats_since_from_zero()
+        self.migrate_malevich_own_3011()
         self._migrate_rolls_if_needed()
         self.save_data()
 
@@ -6644,6 +6686,38 @@ class BusinessApp(App):
         for _, c, h in todo:
             consume_roll_for_order(self, c, h)
         extra['roll_writeoff_2311b'] = True
+
+    def migrate_malevich_own_3011(self):
+        """Однократно (4.36): Малевич печатает на своём материале (со слов Алексея 30.11). Его карточке
+        own_material; заказам через него за 30.11.26 — his_material, списанные метры возвращаются на рулон."""
+        extra = getattr(self, '_extra_data', None)
+        if extra is None:
+            extra = self._extra_data = {}
+        if extra.get('malevich_own_3011'):
+            return
+        mals = [c for c in self.clients if c.get('is_creditor')
+                and 'МАЛЕВИЧ' in str(c.get('name', '')).upper().replace('Ё', 'Е')]
+        for m in mals:
+            m['own_material'] = True
+        cids = {m.get('cid') for m in mals if m.get('cid')}
+        for c in self.clients:
+            if c.get('is_creditor'):
+                continue
+            for h in c.get('history', []):
+                if not (h.get('via_malevich') and h.get('creditor_id') in cids
+                        and str(h.get('date', '')).startswith('30.11.26')):
+                    continue
+                h['his_material'] = True
+                back = safe_float(h.get('roll_m'))
+                roll = next((r for r in getattr(self, 'rolls', None) or [] if r.get('rid') == h.get('roll_rid')), None)
+                if back > 0 and roll is not None:
+                    left = round(safe_float(roll.get('remain')) + back, 2)
+                    roll['remain'] = money(left)
+                    add_roll_log(self, {'kind': 'добавлено', 'm': back, 'left': left, 'color': roll.get('color'),
+                                        'width': roll.get('width'), 'note': 'материал Малевича',
+                                        'who': f"{c.get('name', '')}: {str(h.get('desc', '')).strip()}"})
+                h['roll_m'] = 0.0
+        extra['malevich_own_3011'] = True
 
     def migrate_stats_since_from_zero(self):
         """Однократно (4.12): Алексей обнулил прибыль карандашом 25.11 в 4.11 — тогда время «с нуля» не
