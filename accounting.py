@@ -364,7 +364,7 @@ def printed_meters(app, color, since=None, roll_w=3.2):
                 continue
             days.setdefault((d[:8], id(c)), []).append((m.group(1).replace(',', '.'), m.group(2).replace(',', '.'), m.group(3)))
             count += 1
-    total = sum(pack_length(p, roll_w) for p in days.values())
+    total = sum(pack_length(p, roll_w, margin=0) for p in days.values())
     return round(total, 2), count
 
 
@@ -460,8 +460,9 @@ def consume_roll_for_order(app, client, item):
 
 
 def _consume_delta(app, client, item, roll, color, w, others, size):
-    # с полями 5 см и лучшей раскладкой, как в Кореле (Алексей 26.11); поправить можно вручную
-    delta = round(max(0.0, pack_length(others + [size], w) - pack_length(others, w)), 2)
+    # по чистому размеру, без полей — как считает Олег (Алексей 01.12; раньше 26.11 были поля 5 см),
+    # с лучшей раскладкой дня, как в Кореле; поправить можно вручную
+    delta = round(max(0.0, pack_length(others + [size], w, margin=0) - pack_length(others, w, margin=0)), 2)
     if delta <= 0:                      # встало рядом с другими заказами дня — лишней длины нет
         item['roll_m'], item['roll_rid'] = 0.0, roll['rid']
         add_roll_log(app, {'kind': 'списано', 'm': 0.0, 'left': round(number(roll.get('remain')), 2), 'color': color,
