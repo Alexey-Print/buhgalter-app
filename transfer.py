@@ -48,6 +48,57 @@ def export_database(app, base_path):
     return 'Документы/' + storage.get_app_title() + '/' + os.path.basename(private)
 
 
+AUTO_SLOTS = 10
+
+
+def daily_copy(app, base_path, today=None):
+    """Автокопия базы раз в день (при первом открытии) в «Документы/<приложение>» — вне приложения,
+    переживает его удаление. 10 файлов «Учёт_копия_01..10.json» по кругу (перезаписываются).
+    Отметка дня и номер — в отдельном файле daily_copy.json (базу не трогает). Возвращает путь или None."""
+    today = today or datetime.now().strftime('%Y-%m-%d')
+    state_path = os.path.join(base_path, 'daily_copy.json')
+    try:
+        with open(state_path, 'r', encoding='utf-8') as f:
+            state = json.load(f)
+    except Exception:
+        state = {}
+    if state.get('day') == today:
+        return None
+    if getattr(app, 'load_failed', False):
+        return None
+    has = getattr(app, '_has_real_data', None)
+    if callable(has) and not has():
+        return None
+    slot = int(state.get('slot', 0)) % AUTO_SLOTS + 1
+    name = f'Учёт_копия_{slot:02d}.json'
+    text = export_text(app)
+    if not ON_ANDROID:
+        folder = os.path.join(base_path, 'exports', 'auto')
+        os.makedirs(folder, exist_ok=True)
+        where = os.path.join(folder, name)
+        with open(where, 'w', encoding='utf-8') as f:
+            f.write(text)
+    else:
+        from androidstorage4kivy import SharedStorage
+        storage = SharedStorage()
+        private = os.path.join(storage.get_cache_dir(), name)
+        with open(private, 'w', encoding='utf-8') as f:
+            f.write(text)
+        try:
+            shared = storage.copy_to_shared(private)   # тот же файл перезаписывается
+        finally:
+            try:
+                os.unlink(private)
+            except OSError:
+                pass
+        if not shared:
+            raise OSError('Android не разрешил сохранить копию')
+        where = 'Документы/' + storage.get_app_title() + '/' + name
+    with open(state_path, 'w', encoding='utf-8') as f:
+        json.dump({'day': today, 'slot': slot, 'file': name}, f, ensure_ascii=False)
+    return where
+
+
 def read_import(path):
     """Прочитать и проверить файл базы. Ошибка — понятным текстом."""
     try:

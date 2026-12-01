@@ -6332,7 +6332,16 @@ class BusinessApp(App):
             shown = notes[:6] + ([f'… и ещё {len(notes) - 6}'] if len(notes) > 6 else [])
             Clock.schedule_once(lambda dt: sm.get_screen('clients_screen')._stub_popup(
                 'ПЕРЕПРОВЕРКА', '\n'.join(shown) + '\nДанные не изменены. Сообщите разработчику.'), 1)
+        Clock.schedule_once(lambda dt: self._daily_copy(), 4)
         return sm
+
+    def _daily_copy(self):
+        """Тихая копия базы раз в день в «Документы» (Алексей 01.12: сам нажимать не будет).
+        Любая ошибка — молча: приложение работает как обычно."""
+        try:
+            transfer.daily_copy(self, BASE_PATH)
+        except Exception:
+            pass
 
     # Постоянные роли служебных карточек: role = remainder / white / black.
     # Исполнитель определяется флагом is_creditor. Имя роль не определяет.
