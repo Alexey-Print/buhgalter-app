@@ -69,7 +69,7 @@ def format_num_simple(val):
     return money(val)
 
 
-APP_VERSION = "4.37"   # должна совпадать с version в buildozer.spec (проверяется тестом)
+APP_VERSION = "4.38"   # должна совпадать с version в buildozer.spec (проверяется тестом)
 
 
 def rub(val):
