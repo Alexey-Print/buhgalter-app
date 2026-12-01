@@ -417,12 +417,36 @@ class RollPaybackTests(unittest.TestCase):
             [b for b in made if b.text == '+75 м'][-1].dispatch('on_release')
             pay = [w for w in save.parent.walk() if isinstance(w, TextInput) and w.hint_text == '0'][0]
             pay.text = '13000'
+            [b for b in made if b.text == 'Я САМ'][-1].dispatch('on_release')
             save.dispatch('on_release')
         finally:
             main.RoundedButton.__init__ = orig
         self.assertEqual(self.app.rolls[0]['remain'], '70')
         self.assertEqual(self.black()['debt'], '13 000')
         self.assertEqual(self.profit(), 0)
+
+    def test_roll_window_requires_payer(self):
+        """01.12: «Я САМ» не выбрано заранее — без выбора плательщика закупка с суммой не сохраняется."""
+        made, msgs = [], []
+        orig = main.RoundedButton.__init__
+        self.screen._stub_popup = lambda *a: msgs.append(a)
+
+        def rec(btn, **kw):
+            orig(btn, **kw); made.append(btn)
+        main.RoundedButton.__init__ = rec
+        try:
+            self.app.rolls = [{'color': 'black', 'width': '3.2', 'total': '50', 'remain': '-5'}]
+            self.screen._roll_edit_popup(0, None)
+            from kivy.uix.textinput import TextInput
+            save = [b for b in made if b.text == 'СОХРАНИТЬ'][-1]
+            [b for b in made if b.text == '+75 м'][-1].dispatch('on_release')
+            pay = [w for w in save.parent.walk() if isinstance(w, TextInput) and w.hint_text == '0'][0]
+            pay.text = '13000'
+            save.dispatch('on_release')
+        finally:
+            main.RoundedButton.__init__ = orig
+        self.assertEqual(self.app.rolls[0]['remain'], '-5')
+        self.assertEqual(msgs[-1][0], 'КТО ПЛАТИЛ')
 
     def test_purchase_menu_opens_roll_window(self):
         made = []
@@ -439,6 +463,7 @@ class RollPaybackTests(unittest.TestCase):
             [b for b in made if b.text == '+75 м'][-1].dispatch('on_release')
             pay = [w for w in save.parent.walk() if isinstance(w, TextInput) and w.hint_text == '0'][0]
             pay.text = '12000'
+            [b for b in made if b.text == 'Я САМ'][-1].dispatch('on_release')
             save.dispatch('on_release')
         finally:
             main.RoundedButton.__init__ = orig

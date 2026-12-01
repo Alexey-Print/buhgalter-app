@@ -1615,6 +1615,28 @@ class ClientsScreen(Screen):
             panel.add_widget(row)
         return panel
 
+    def _payback_summary(self, client):
+        """Строка под цветом в «Окупаемости»: последняя закупка — дата, сумма, кто платил, сколько окуплено."""
+        app = App.get_running_app()
+        cid = client.get('cid')
+        last = None
+        for e in (getattr(app, 'journal', None) or []):
+            if cid and e.get('cid') == cid and abs(safe_float(e.get('now'))) > abs(safe_float(e.get('was'))) + 0.004:
+                last = e
+        if last is None:
+            return ''
+        moves = self.payback_moves(client)
+        if not moves:
+            return ''
+        day, _, first, _ = moves[0]
+        bought = round(-first, 2)
+        back = round(sum(m[2] for m in moves[1:]), 2)
+        op = str(last.get('op') or '')
+        who = op.split('заплатил', 1)[1].strip(' :') if 'заплатил' in op else 'я сам'
+        who = who.split('(')[0].strip()
+        return (f"закупка {day}: {rub(bought)} р · платил {who} · "
+                f"окуплено {rub(max(0.0, back))} р")
+
     def payback_moves(self, client):
         """Как гасится минус рулона: с последней закупки (минус вырос) — каждое изменение по порядку.
         [(дата 'дд.мм.гг', что, на сколько изменилось (+ гасит), минус после)]; первая строка — закупка."""
@@ -1742,6 +1764,9 @@ class ClientsScreen(Screen):
                 pop.dismiss()
                 self.show_payback_history(i)
             content.add_widget(self._banner_row(text, _open, neon, tap_cb=_hist))
+            _note = self._payback_summary(client)
+            if _note:
+                content.add_widget(self._gr_auto_label(f"[color=#9AA4B4]{_note}[/color]", font='13sp'))
         content.add_widget(Widget())
         content.add_widget(self.get_bottom_buttons(pop, cancel_text="ЗАКРЫТЬ"))
         pop.open()
@@ -4308,7 +4333,7 @@ class ClientsScreen(Screen):
 
         # Кто заплатил за рулон: я сам или исполнитель (Олег купил — значит, я ему должен)
         payers = [(None, "Я САМ")] + [(i, str(c.get('name', ''))) for i, c in enumerate(app.clients) if c.get('is_creditor')]
-        state['payer'] = None
+        state['payer'] = '?'          # не выбрано: при оплате надо нажать, кто платил (Алексей 01.12)
         who_row = BoxLayout(orientation='horizontal', spacing=8, size_hint_y=None, height=_sp(42))
         _who_lbl = Label(text="[b]КТО\nПЛАТИЛ:[/b]", markup=True, font_size='13sp', halign='center', valign='middle',
                          color=(1.0, 0.72, 0.3, 1), size_hint_x=0.22)
@@ -4333,6 +4358,9 @@ class ClientsScreen(Screen):
 
         def do_save(x):
             if getattr(pop, 'is_dismissing_flag', False):
+                return
+            if safe_float(in_pay.text) > 0 and state.get('payer') == '?':
+                self._stub_popup('КТО ПЛАТИЛ', 'Отметь, кто заплатил за рулон:\nЯ САМ или исполнитель.')
                 return
             pop.is_dismissing_flag = True
             if mode == 'arrive':                 # пришло N м: прибавить к остатку и к «всего»
