@@ -69,7 +69,7 @@ def format_num_simple(val):
     return money(val)
 
 
-APP_VERSION = "4.38"   # должна совпадать с version в buildozer.spec (проверяется тестом)
+APP_VERSION = "4.39"   # должна совпадать с version в buildozer.spec (проверяется тестом)
 
 
 def rub(val):
@@ -1621,53 +1621,69 @@ class ClientsScreen(Screen):
         cid = client.get('cid')
         last = None
         for e in (getattr(app, 'journal', None) or []):
-            if cid and e.get('cid') == cid and abs(safe_float(e.get('now'))) > abs(safe_float(e.get('was'))) + 0.004:
+            if cid and e.get('cid') == cid and str(e.get('op') or '').startswith('закупк'):
                 last = e
-        if last is None:
-            return ''
         moves = self.payback_moves(client)
-        if not moves:
+        if not moves or moves[0][1] != 'закупка':
             return ''
         day, _, first, _ = moves[0]
         bought = round(-first, 2)
         back = round(sum(m[2] for m in moves[1:]), 2)
-        op = str(last.get('op') or '')
+        op = str((last or {}).get('op') or '')
         who = op.split('заплатил', 1)[1].strip(' :') if 'заплатил' in op else 'я сам'
         who = who.split('(')[0].strip()
         return (f"закупка {day}: {rub(bought)} р · платил {who} · "
                 f"окуплено {rub(max(0.0, back))} р")
 
     def payback_moves(self, client):
-        """Как гасится минус рулона: с последней закупки (минус вырос) — каждое изменение по порядку.
-        [(дата 'дд.мм.гг', что, на сколько изменилось (+ гасит), минус после)]; первая строка — закупка."""
+        """Как гасится минус рулона: с момента, когда минус начал расти с нуля.
+        [(дата 'дд.мм.гг', что, на сколько изменилось (+ гасит), минус после)].
+        Первая строка — закупка (одна, итоговая): закупки + ручные правки минуса (удалил/исправил сумму).
+        Дальше — только заказы (удаление/исправление заказа — тоже здесь, может быть с минусом)."""
         app = App.get_running_app()
         cid = client.get('cid')
         jr = [e for e in (getattr(app, 'journal', None) or []) if cid and e.get('cid') == cid
               and abs(safe_float(e.get('now')) - safe_float(e.get('was'))) > 0.004]
-        start = 0
-        for k, e in enumerate(jr):                     # последняя закупка: минус стал больше
-            if abs(safe_float(e.get('now'))) > abs(safe_float(e.get('was'))) + 0.004:
+        start = None
+        for k, e in enumerate(jr):                     # минус пошёл с нуля — начало текущей окупаемости
+            if abs(safe_float(e.get('was'))) <= 0.004 and abs(safe_float(e.get('now'))) > 0.004:
                 start = k
+        if start is None:                              # нуля в журнале нет — с последней закупки (как раньше)
+            start = 0
+            for k, e in enumerate(jr):
+                if abs(safe_float(e.get('now'))) > abs(safe_float(e.get('was'))) + 0.004:
+                    start = k
         names = {}                                     # кто заказывал: из истории прибыли по минуте
         for it in (getattr(app, 'profit_log', None) or []):
             d = str(it.get('date', ''))
             if len(d) >= 14 and safe_float(it.get('to_roll')) > 0.004:
                 names.setdefault(f"20{d[6:8]}-{d[3:5]}-{d[0:2]} {d[9:14]}", []).append(str(it.get('name', '')))
-        out = []
+        buy, buy_day, out = 0.0, None, []
         for e in jr[start:]:
             t = str(e.get('t', ''))
             day = f"{t[8:10]}.{t[5:7]}.{t[2:4]}" if len(t) >= 16 else t
             was, now = abs(safe_float(e.get('was'))), abs(safe_float(e.get('now')))
             op = str(e.get('op') or '')
-            if now > was + 0.004:
-                what = 'закупка' if 'закупк' in op or 'рулон' in op else (op or 'минус вырос')
-            elif op.startswith('заказ'):
+            order_op = op.startswith(('заказ', 'удаление заказа', 'исправление заказа', 'откат исправления'))
+            if not order_op:                           # закупка или ручная правка минуса — в сумму закупки
+                buy += now - was
+                if op.startswith('закупк') or buy_day is None:
+                    buy_day = day
+                continue
+            if op.startswith('заказ: '):
                 nm = names.get(t[:16]) or []
-                what = (nm[0] + ': ' if nm else '') + op[7:].strip() if op.startswith('заказ: ') else op
+                what = (nm[0] + ': ' if nm else '') + op[7:].strip()
             else:
-                what = op or 'изменение'
+                what = op
             out.append((day, what, round(was - now, 2), round(now, 2)))
-        return out
+        back = sum(m[2] for m in out)
+        left_now = abs(safe_float(client.get('debt')))
+        if abs(buy - (left_now + back)) > 0.5:         # журнал обрезан — закупка = осталось + вернулось
+            buy = left_now + back
+        if buy_day is None:
+            return out
+        buy = round(buy, 2)
+        return [(buy_day, 'закупка', -buy, buy)] + out
 
     def show_payback_history(self, idx, day=None):
         """Окупаемость рулона в деньгах: кратко — по дням (нажать день — подробно по заказам)."""
@@ -1683,8 +1699,8 @@ class ClientsScreen(Screen):
         pop.background_color = GR_BG
         now = abs(safe_float(client.get('debt')))
         back = 0.0
-        for d, w, diff, left in moves:
-            if diff > 0:
+        for k, (d, w, diff, left) in enumerate(moves):
+            if not (k == 0 and w == 'закупка'):
                 back += diff
         if day is None:
             head = ((f"[b]осталось: [color=#FF8A80]{rub(now)} р[/color][/b]" if now > 0.004
@@ -1700,8 +1716,8 @@ class ClientsScreen(Screen):
             grid.add_widget(self._gr_auto_label("[color=#7F8A99]пока нет записей[/color]", font='15sp'))
         if day is None:                                # кратко: одна строка на день
             days = []
-            for d, w, diff, left in moves:
-                if diff < 0:
+            for k, (d, w, diff, left) in enumerate(moves):
+                if k == 0 and w == 'закупка':
                     days.append({'day': d, 'buy': -diff, 'back': 0.0, 'n': 0, 'left': left})
                     continue
                 if not days or days[-1]['day'] != d or days[-1]['buy']:
@@ -1713,7 +1729,8 @@ class ClientsScreen(Screen):
                 if g['buy']:
                     txt = (f"[color=#AAB4C8]{g['day'][:5]}[/color]   [b][color=#FF8A80]закупка {rub(g['buy'])} р[/color][/b]")
                 else:
-                    txt = (f"[color=#AAB4C8]{g['day'][:5]}[/color]   [b][color=#8FE6B0]+{rub(g['back'])} р[/color][/b]"
+                    _bc = '#8FE6B0' if g['back'] >= 0 else '#FF8A80'
+                    txt = (f"[color=#AAB4C8]{g['day'][:5]}[/color]   [b][color={_bc}]{'+' if g['back'] >= 0 else '−'}{rub(abs(g['back']))} р[/color][/b]"
                            f"   [size=15sp][color=#7F8A99]{g['n']} зак.  ›[/color][/size]")
                 b = RoundedButton(text=txt, markup=True, bg_color=(0.18, 0.2, 0.25, 1), font_size='19sp',
                                   radius=GR_RADIUS, size_hint_y=None, height=_sp(54))
@@ -1721,11 +1738,12 @@ class ClientsScreen(Screen):
                     b.bind(on_release=lambda x, d=g['day']: (pop.dismiss(), self.show_payback_history(idx, d)))
                 grid.add_widget(b)
         else:                                          # подробно за один день
-            for d, what, diff, left in reversed(moves):
-                if d != day or diff < 0:
+            for k, (d, what, diff, left) in reversed(list(enumerate(moves))):
+                if d != day or (k == 0 and what == 'закупка'):
                     continue
                 lc = '#FF8A80' if left > 0.004 else '#5FD39B'
-                txt = (f"[b][color=#8FE6B0]+{rub(diff)} р[/color][/b]  [color=#E3E9F2]{escape_markup(what)}[/color]\n"
+                _dc, _sg = ('#8FE6B0', '+') if diff >= 0 else ('#FF8A80', '−')
+                txt = (f"[b][color={_dc}]{_sg}{rub(abs(diff))} р[/color][/b]  [color=#E3E9F2]{escape_markup(what)}[/color]\n"
                        f"[size=15sp]осталось: [color={lc}]{rub(left)} р[/color][/size]")
                 grid.add_widget(self._gr_panel([self._gr_auto_label(txt, font='17sp', color=GR_TEXT, halign='left')], pad=6))
         prev = (lambda *a: self.show_payback_history(idx)) if day else (lambda *a: self.show_payback_popup())

@@ -177,6 +177,23 @@ class RollPaybackTests(unittest.TestCase):
         self.assertEqual(len(mv), 3)
         self.screen.show_payback_history(len(self.app.clients) - 1)
 
+    def test_payback_deleted_purchase(self):
+        # 01.12: закупка 10 800, пример 10 000 записан и удалён правкой; 02.12 заказ 630
+        wh = {'name': 'БЕЛЫЙ', 'debt': '-10170', 'cid': 'WH', 'role': 'white', 'history': []}
+        self.app.clients.append(wh)
+        self.app.journal = [
+            {'t': '2026-11-28 10:00:00', 'op': 'заказ: 1x1', 'cid': 'WH', 'was': '-500', 'now': '0'},
+            {'t': '2026-12-01 09:00:00', 'op': 'закупка банера', 'cid': 'WH', 'was': '0', 'now': '-10800'},
+            {'t': '2026-12-01 09:05:00', 'op': 'закупка банера', 'cid': 'WH', 'was': '-10800', 'now': '-20800'},
+            {'t': '2026-12-01 09:10:00', 'op': 'правка долга', 'cid': 'WH', 'was': '-20800', 'now': '-10800'},
+            {'t': '2026-12-02 12:00:00', 'op': 'заказ: 1x2 x1шт', 'cid': 'WH', 'was': '-10800', 'now': '-10170'}]
+        mv = self.screen.payback_moves(wh)
+        self.assertEqual(mv[0], ('01.12.26', 'закупка', -10800.0, 10800.0))
+        self.assertEqual([m[2] for m in mv[1:]], [630.0])
+        self.assertIn('10 800', self.screen._payback_summary(wh))
+        self.screen.show_payback_history(len(self.app.clients) - 1)
+        self.screen.show_payback_history(len(self.app.clients) - 1, '02.12.26')
+
     def test_pack_like_corel_2611(self):
         from accounting import pack_length
         it = [(1.384, 3.05, 2), (3.05, 0.55, 2), (2.1, 2.1, 2), (4.55, 0.672, 1), (4.2, 2.6, 1), (3.1, 2.6, 1), (5.3, 1.4, 1)]
