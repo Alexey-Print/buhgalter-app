@@ -419,6 +419,38 @@ class RollPaybackTests(unittest.TestCase):
         self.assertEqual(self.black()['debt'], '5 550')      # в рулон — только 450, что остаётся мне
         self.assertEqual(self.profit(), 0)                   # прибыль стоит, в минус не уходит
 
+    def test_payback_day_breakdown(self):
+        # 4.40: в разборе дня видно — заплатил клиент, Олегу за печать (м² × цена), в рулон
+        self.assertTrue(purchase_banner(self.app, 'black', 6000)[0])
+        self.app.clients.append({'name': 'ОЛЕГ', 'debt': '0', 'is_creditor': True, 'history': []})
+        main.ensure_ids(self.app.clients)
+        idx = next(i for i, c in enumerate(self.app.clients) if c is self.sasha)
+        self.assertTrue(self.screen._final_save(idx, '1 000 руб', None, 'banner_black', print_cost=110,
+                                                via_malevich=True, creditor_idx=len(self.app.clients) - 1,
+                                                order_desc='2x1 x1шт', print_price=55))
+        b_i = next(i for i, c in enumerate(self.app.clients) if c is self.black())
+        orders = self.screen._payback_orders(self.black()['cid'])
+        o = [x for v in orders.values() for x in v][0]
+        self.assertEqual((o['sum'], o['pc'], o['ded'], round(o['m2'], 2), o['pp']), (1000, 110, 890, 2.0, 55))
+        texts = []
+        orig = main.ClientsScreen._gr_auto_label
+
+        def rec(scr, text, *a, **kw):
+            texts.append(text)
+            return orig(scr, text, *a, **kw)
+        main.ClientsScreen._gr_auto_label = rec
+        try:
+            day = self.screen.payback_moves(self.black())[-1][0]
+            self.screen.show_payback_history(b_i, day)
+        finally:
+            main.ClientsScreen._gr_auto_label = orig
+        allt = ' '.join(texts)
+        self.assertIn('заплатил клиент: [b]1 000', allt)
+        self.assertIn('ОЛЕГ за печать', allt)
+        self.assertIn('2 м² × 55', allt)
+        self.assertIn('+890', allt)
+        self.screen._payback_ist()
+
     def test_roll_window_paid_goes_to_minus(self):
         made = []
         orig = main.RoundedButton.__init__

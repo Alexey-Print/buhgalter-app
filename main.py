@@ -69,7 +69,7 @@ def format_num_simple(val):
     return money(val)
 
 
-APP_VERSION = "4.39"   # должна совпадать с version в buildozer.spec (проверяется тестом)
+APP_VERSION = "4.40"   # должна совпадать с version в buildozer.spec (проверяется тестом)
 
 
 def rub(val):
@@ -1523,7 +1523,7 @@ class ClientsScreen(Screen):
         card.add_widget(header)
         return card
 
-    def _banner_row(self, text, edit_cb, neon=None, big=False, tap_cb=None):
+    def _banner_row(self, text, edit_cb, neon=None, big=False, tap_cb=None, ist_cb=None):
         row = BoxLayout(size_hint_y=None, height=(140 if big else 106), spacing=8, padding=[6, 5, 6, 5])
         click = ClickBox(orientation='horizontal', padding=[12, 0, 0, 0])
         lbl = Label(text=text, markup=True, font_size='19sp', halign='left', valign='middle')
@@ -1543,9 +1543,14 @@ class ClientsScreen(Screen):
         click.bind(pos=lambda *a: self._draw_tap_bg(click, base=_b, border=_bd),
                    size=lambda *a: self._draw_tap_bg(click, base=_b, border=_bd),
                    state=lambda *a: self._draw_tap_bg(click, base=_b, border=_bd))
-        edit = EditButton(text="", bg_color=(0.72, 0.53, 0.13, 1), size_hint=(None, 1), width=216, radius=16)
+        edit = EditButton(text="", bg_color=(0.72, 0.53, 0.13, 1), size_hint=(None, 1),
+                          width=(104 if ist_cb else 216), radius=16)
         edit.bind(on_release=edit_cb)
         row.add_widget(click)
+        if ist_cb:                                     # «Ист», как у клиентов
+            ist = IstClockButton(size_hint=(None, 1), width=104, radius=16)
+            ist.bind(on_release=lambda *a: ist_cb())
+            row.add_widget(ist)
         row.add_widget(edit)
         if neon:
             row.bind(pos=lambda *a: self._draw_neon(row, neon),
@@ -1589,7 +1594,8 @@ class ClientsScreen(Screen):
                         _cl = '#FF6B6B' if _v < 0 else '#FFB84D'
                         _parts.append(f"[color=#9A9A9A]{_k}[/color] [b][color={_cl}]{format_num_simple(round(_v, 2))}[/color][/b]")
                     text = f"[b][color=#FFFFFF]ОСТАТКИ[/color][/b]   " + "  ".join(_parts) + " [color=#9A9A9A]м[/color]"
-                row = self._banner_row(text, (lambda x: self.show_rolls_inventory()), None, big=True)
+                row = self._banner_row(text, (lambda x: self.show_rolls_inventory()), None, big=True,
+                                       ist_cb=self.show_rolls_log)
                 panel.add_widget(row)
                 # три строки (чёрный / белый / плёнка) — одной: сколько осталось до окупаемости
                 _sp_idx = [i for i in (c_idx, b_idx, app.plenka_index()) if i is not None]
@@ -1599,7 +1605,8 @@ class ClientsScreen(Screen):
                           f"[b][color=#FF8A80]{rub(_minus)} р[/color][/b]")
                 else:
                     t2 = "[b][color=#FFFFFF]РУЛОНЫ:[/color][/b]  [b][color=#5FD39B]всё окуплено[/color][/b]"
-                row = self._banner_row(t2, (lambda x: self.show_payback_popup()), (0.30, 0.55, 1.0))
+                row = self._banner_row(t2, (lambda x: self.show_payback_popup()), (0.30, 0.55, 1.0),
+                                       ist_cb=self._payback_ist)
                 panel.add_widget(row)
                 break
             else:
@@ -1685,6 +1692,51 @@ class ClientsScreen(Screen):
         buy = round(buy, 2)
         return [(buy_day, 'закупка', -buy, buy)] + out
 
+    def _payback_ist(self, *a):
+        """«Ист» у «ДО ОКУПАЕМОСТИ»: если в минусе один рулон — сразу его история, иначе выбор цвета."""
+        app = App.get_running_app()
+        if not app:
+            return
+        _, _, b_idx, c_idx = app.get_special_clients()
+        minus = [i for i in (c_idx, b_idx, app.plenka_index())
+                 if i is not None and abs(safe_float(app.clients[i].get('debt', '0'))) > 0.004]
+        if len(minus) == 1:
+            self.show_payback_history(minus[0])
+        else:
+            self.show_payback_popup()
+
+    def _payback_orders(self, cid):
+        """Заказы, которые гасили этот рулон: {ЧЧ:ММ: [{клиент, сумма, исполнителю, м², цена м², в рулон, прибыль}]}."""
+        app = App.get_running_app()
+        cred = {}                                      # цена исполнителя за м² по номеру заказа
+        for c in app.clients:
+            if c.get('is_creditor'):
+                for h in c.get('history') or []:
+                    if h.get('source_oid'):
+                        cred[h['source_oid']] = safe_float(h.get('price'))
+        prof = {str(p.get('oid')): safe_float(p.get('profit')) for p in (getattr(app, 'profit_log', None) or [])}
+        out = {}
+        for c in app.clients:
+            if c.get('is_creditor'):
+                continue
+            for h in c.get('history') or []:
+                ded = 0.0
+                if h.get('banner_deduction_id') == cid:
+                    ded += safe_float(h.get('banner_deduction'))
+                if h.get('banner_deduction2_id') == cid:
+                    ded += safe_float(h.get('banner_deduction2'))
+                if ded <= 0.004:
+                    continue
+                d = str(h.get('date', ''))
+                pc = safe_float(h.get('print_cost'))
+                pp = cred.get(h.get('oid'), 0.0)
+                out.setdefault(d[9:14], []).append({
+                    'day': d[:8], 'name': str(c.get('name', '')), 'sum': safe_float(h.get('sum')),
+                    'pc': pc, 'who': str(h.get('creditor_name') or 'исполнителю'),
+                    'm2': (pc / pp if pp > 0.004 else 0.0), 'pp': pp, 'ded': ded,
+                    'profit': prof.get(str(h.get('oid')), 0.0), 'used': False})
+        return out
+
     def show_payback_history(self, idx, day=None):
         """Окупаемость рулона в деньгах: кратко — по дням (нажать день — подробно по заказам)."""
         app = App.get_running_app()
@@ -1707,6 +1759,9 @@ class ClientsScreen(Screen):
                      else "[b][color=#5FD39B]окуплен[/color][/b]")
                     + (f"\n[size=17sp]вернулось: [b][color=#8FE6B0]{rub(back)} р[/color][/b][/size]" if back > 0 else ""))
             content.add_widget(self._gr_panel([self._gr_auto_label(head, font='22sp')], pad=8))
+            content.add_widget(self._gr_auto_label(
+                "[color=#AAB4C8]с каждого заказа в рулон идёт: заплатил клиент − Олегу за печать.\n"
+                "Нажмите день — разбор по каждому заказу.[/color]", font='13sp'))
         scroll = ScrollView()
         grid = GridLayout(cols=1, spacing=_sp(6), size_hint_y=None, padding=[2, 4, 2, 8])
         grid.bind(minimum_height=grid.setter('height'))
@@ -1737,15 +1792,55 @@ class ClientsScreen(Screen):
                 if not g['buy']:
                     b.bind(on_release=lambda x, d=g['day']: (pop.dismiss(), self.show_payback_history(idx, d)))
                 grid.add_widget(b)
-        else:                                          # подробно за один день
-            for k, (d, what, diff, left) in reversed(list(enumerate(moves))):
+        else:                                          # подробно за один день: откуда каждая сумма
+            orders = self._payback_orders(client.get('cid'))
+            tj = {}                                    # время записи журнала для каждой строки
+            for e in (getattr(app, 'journal', None) or []):
+                if e.get('cid') == client.get('cid'):
+                    t = str(e.get('t', ''))
+                    tj.setdefault(f"{t[8:10]}.{t[5:7]}.{t[2:4]}", []).append(t[11:16])
+            tot = {'sum': 0.0, 'pc': 0.0, 'ded': 0.0}
+            rows = []
+            for k, (d, what, diff, left) in enumerate(moves):
                 if d != day or (k == 0 and what == 'закупка'):
                     continue
+                o = None
+                if diff > 0:                           # найти сам заказ: та же минута, та же сумма в рулон
+                    for hm in (tj.get(d) or []):
+                        for cand in orders.get(hm, []):
+                            if not cand['used'] and abs(cand['ded'] - diff) <= 0.5:
+                                o = cand
+                                break
+                        if o:
+                            break
+                    if o:
+                        o['used'] = True
+                rows.append((what, diff, left, o))
+            for what, diff, left, o in reversed(rows):
                 lc = '#FF8A80' if left > 0.004 else '#5FD39B'
                 _dc, _sg = ('#8FE6B0', '+') if diff >= 0 else ('#FF8A80', '−')
-                txt = (f"[b][color={_dc}]{_sg}{rub(abs(diff))} р[/color][/b]  [color=#E3E9F2]{escape_markup(what)}[/color]\n"
-                       f"[size=15sp]осталось: [color={lc}]{rub(left)} р[/color][/size]")
+                if o:
+                    tot['sum'] += o['sum']; tot['pc'] += o['pc']; tot['ded'] += o['ded']
+                    _m = (f"  [size=14sp][color=#7F8A99]{format_num_simple(round(o['m2'], 2))} м²×{rub(o['pp'])}[/color][/size]"
+                          if o['pp'] > 0.004 else '')
+                    _desc = what.split(': ', 1)[1] if ': ' in what else what
+                    txt = (f"[b][color=#E3E9F2]{escape_markup(o['name'].upper())}[/color][/b]  "
+                           f"[size=14sp][color=#9AA4B4]{escape_markup(_desc)}[/color][/size]\n"
+                           f"[size=16sp]заплатил клиент: [b]{rub(o['sum'])} р[/b]\n"
+                           + (f"− {escape_markup(o['who'])} за печать: [b][color=#FFB84D]{rub(o['pc'])} р[/color][/b]{_m}\n"
+                              if o['pc'] > 0.004 else "− за печать: 0 р (печатал сам)\n")
+                           + f"= в рулон: [b][color={_dc}]{_sg}{rub(abs(diff))} р[/color][/b]"
+                           + (f"   в прибыль: [b][color=#5FD39B]{rub(o['profit'])} р[/color][/b]" if o['profit'] > 0.004 else '')
+                           + f"\nосталось вернуть: [color={lc}]{rub(left)} р[/color][/size]")
+                else:
+                    txt = (f"[b][color={_dc}]{_sg}{rub(abs(diff))} р[/color][/b]  [color=#E3E9F2]{escape_markup(what)}[/color]\n"
+                           f"[size=15sp]осталось вернуть: [color={lc}]{rub(left)} р[/color][/size]")
                 grid.add_widget(self._gr_panel([self._gr_auto_label(txt, font='17sp', color=GR_TEXT, halign='left')], pad=6))
+            if tot['sum'] > 0.004:                     # итог дня — сверху
+                head = (f"[size=16sp]за день заплатили: [b]{rub(tot['sum'])} р[/b]\n"
+                        f"печать: [b][color=#FFB84D]{rub(tot['pc'])} р[/color][/b]   "
+                        f"в рулон: [b][color=#8FE6B0]{rub(tot['ded'])} р[/color][/b][/size]")
+                content.add_widget(self._gr_panel([self._gr_auto_label(head, font='16sp')], pad=6), index=len(content.children))
         prev = (lambda *a: self.show_payback_history(idx)) if day else (lambda *a: self.show_payback_popup())
         content.add_widget(self.get_bottom_buttons(pop, prev_cb=prev, cancel_text="ЗАКРЫТЬ"))
         pop.open()
