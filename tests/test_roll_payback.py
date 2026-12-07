@@ -447,7 +447,7 @@ class RollPaybackTests(unittest.TestCase):
         allt = ' '.join(texts)
         self.assertIn('заплатил клиент: [b]1 000', allt)
         self.assertIn('ОЛЕГ за печать', allt)
-        self.assertIn('2 м² × 55', allt)
+        self.assertIn('2 м²×55', allt)
         self.assertIn('+890', allt)
         self.screen._payback_ist()
 
