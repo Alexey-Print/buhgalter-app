@@ -69,7 +69,7 @@ def format_num_simple(val):
     return money(val)
 
 
-APP_VERSION = "4.40"   # должна совпадать с version в buildozer.spec (проверяется тестом)
+APP_VERSION = "4.41"   # должна совпадать с version в buildozer.spec (проверяется тестом)
 
 
 def rub(val):
@@ -1737,6 +1737,32 @@ class ClientsScreen(Screen):
                     'profit': prof.get(str(h.get('oid')), 0.0), 'used': False})
         return out
 
+    def _payback_match(self, client, moves):
+        """Для каждой строки окупаемости — сам заказ (по минуте записи и сумме в рулон) или None."""
+        app = App.get_running_app()
+        cid = client.get('cid')
+        orders = self._payback_orders(cid)
+        tj = {}
+        for e in (getattr(app, 'journal', None) or []):
+            if e.get('cid') == cid:
+                t = str(e.get('t', ''))
+                tj.setdefault(f"{t[8:10]}.{t[5:7]}.{t[2:4]}", []).append(t[11:16])
+        res = []
+        for k, (d, what, diff, left) in enumerate(moves):
+            o = None
+            if diff > 0 and not (k == 0 and what == 'закупка'):
+                for hm in (tj.get(d) or []):
+                    for cand in orders.get(hm, []):
+                        if not cand['used'] and abs(cand['ded'] - diff) <= 0.5:
+                            o = cand
+                            break
+                    if o:
+                        break
+                if o:
+                    o['used'] = True
+            res.append(o)
+        return res
+
     def show_payback_history(self, idx, day=None):
         """Окупаемость рулона в деньгах: кратко — по дням (нажать день — подробно по заказам)."""
         app = App.get_running_app()
@@ -1761,7 +1787,7 @@ class ClientsScreen(Screen):
             content.add_widget(self._gr_panel([self._gr_auto_label(head, font='22sp')], pad=8))
             content.add_widget(self._gr_auto_label(
                 "[color=#AAB4C8]с каждого заказа в рулон идёт: заплатил клиент − Олегу за печать.\n"
-                "Нажмите день — разбор по каждому заказу.[/color]", font='13sp'))
+                "Нажмите строку — подробно.[/color]", font='13sp'))
         scroll = ScrollView()
         grid = GridLayout(cols=1, spacing=_sp(6), size_hint_y=None, padding=[2, 4, 2, 8])
         grid.bind(minimum_height=grid.setter('height'))
@@ -1769,53 +1795,36 @@ class ClientsScreen(Screen):
         content.add_widget(scroll)
         if not moves:
             grid.add_widget(self._gr_auto_label("[color=#7F8A99]пока нет записей[/color]", font='15sp'))
-        if day is None:                                # кратко: одна строка на день
-            days = []
-            for k, (d, w, diff, left) in enumerate(moves):
+        if day is None:                                # строка на каждый заказ: кто, сколько в рулон, сколько осталось
+            matched = self._payback_match(client, moves)
+            for k, (d, w, diff, left) in reversed(list(enumerate(moves))):
+                lc = '#FF8A80' if left > 0.004 else '#5FD39B'
+                o = matched[k]
                 if k == 0 and w == 'закупка':
-                    days.append({'day': d, 'buy': -diff, 'back': 0.0, 'n': 0, 'left': left})
-                    continue
-                if not days or days[-1]['day'] != d or days[-1]['buy']:
-                    days.append({'day': d, 'buy': 0.0, 'back': 0.0, 'n': 0, 'left': left})
-                days[-1]['back'] += diff
-                days[-1]['n'] += 1
-                days[-1]['left'] = left
-            for g in reversed(days):
-                if g['buy']:
-                    txt = (f"[color=#AAB4C8]{g['day'][:5]}[/color]   [b][color=#FF8A80]закупка {rub(g['buy'])} р[/color][/b]")
+                    txt = (f"[color=#AAB4C8]{d[:5]}[/color]  [b][color=#FF8A80]закупка {rub(-diff)} р[/color][/b]\n"
+                           f"[size=15sp][color=#9AA4B4]надо вернуть: [/color][color={lc}]{rub(left)} р[/color][/size]")
                 else:
-                    _bc = '#8FE6B0' if g['back'] >= 0 else '#FF8A80'
-                    txt = (f"[color=#AAB4C8]{g['day'][:5]}[/color]   [b][color={_bc}]{'+' if g['back'] >= 0 else '−'}{rub(abs(g['back']))} р[/color][/b]"
-                           f"   [size=15sp][color=#7F8A99]{g['n']} зак.  ›[/color][/size]")
-                b = RoundedButton(text=txt, markup=True, bg_color=(0.18, 0.2, 0.25, 1), font_size='19sp',
-                                  radius=GR_RADIUS, size_hint_y=None, height=_sp(54))
-                if not g['buy']:
-                    b.bind(on_release=lambda x, d=g['day']: (pop.dismiss(), self.show_payback_history(idx, d)))
+                    _bc, _sg = ('#8FE6B0', '+') if diff >= 0 else ('#FF8A80', '−')
+                    if o:
+                        txt = (f"[color=#AAB4C8]{d[:5]}[/color]  [b][color=#E3E9F2]{escape_markup(o['name'].upper()[:16])}[/color][/b]"
+                               f"  [color=#9AA4B4]заказ {rub(o['sum'])}[/color]  [color=#7F8A99]›[/color]\n"
+                               f"[size=15sp]в рулон[/size] [b][color={_bc}]{_sg}{rub(abs(diff))} р[/color][/b]"
+                               f"  [size=15sp][color=#9AA4B4]осталось [/color][color={lc}]{rub(left)}[/color][/size]")
+                    else:
+                        txt = (f"[color=#AAB4C8]{d[:5]}[/color]  [size=15sp][color=#E3E9F2]{escape_markup(w[:30])}[/color][/size]  [color=#7F8A99]›[/color]\n"
+                               f"[size=15sp]в рулон[/size] [b][color={_bc}]{_sg}{rub(abs(diff))} р[/color][/b]"
+                               f"  [size=15sp][color=#9AA4B4]осталось [/color][color={lc}]{rub(left)}[/color][/size]")
+                b = RoundedButton(text=txt, markup=True, bg_color=(0.18, 0.2, 0.25, 1), font_size='17sp',
+                                  radius=GR_RADIUS, size_hint_y=None, height=_sp(66))
+                b.halign = 'left'
+                if not (k == 0 and w == 'закупка'):
+                    b.bind(on_release=lambda x, d=d: (pop.dismiss(), self.show_payback_history(idx, d)))
                 grid.add_widget(b)
         else:                                          # подробно за один день: откуда каждая сумма
-            orders = self._payback_orders(client.get('cid'))
-            tj = {}                                    # время записи журнала для каждой строки
-            for e in (getattr(app, 'journal', None) or []):
-                if e.get('cid') == client.get('cid'):
-                    t = str(e.get('t', ''))
-                    tj.setdefault(f"{t[8:10]}.{t[5:7]}.{t[2:4]}", []).append(t[11:16])
+            matched = self._payback_match(client, moves)
             tot = {'sum': 0.0, 'pc': 0.0, 'ded': 0.0}
-            rows = []
-            for k, (d, what, diff, left) in enumerate(moves):
-                if d != day or (k == 0 and what == 'закупка'):
-                    continue
-                o = None
-                if diff > 0:                           # найти сам заказ: та же минута, та же сумма в рулон
-                    for hm in (tj.get(d) or []):
-                        for cand in orders.get(hm, []):
-                            if not cand['used'] and abs(cand['ded'] - diff) <= 0.5:
-                                o = cand
-                                break
-                        if o:
-                            break
-                    if o:
-                        o['used'] = True
-                rows.append((what, diff, left, o))
+            rows = [(what, diff, left, matched[k]) for k, (d, what, diff, left) in enumerate(moves)
+                    if d == day and not (k == 0 and what == 'закупка')]
             for what, diff, left, o in reversed(rows):
                 lc = '#FF8A80' if left > 0.004 else '#5FD39B'
                 _dc, _sg = ('#8FE6B0', '+') if diff >= 0 else ('#FF8A80', '−')
