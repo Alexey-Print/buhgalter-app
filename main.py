@@ -69,7 +69,7 @@ def format_num_simple(val):
     return money(val)
 
 
-APP_VERSION = "4.41"   # должна совпадать с version в buildozer.spec (проверяется тестом)
+APP_VERSION = "4.42"   # должна совпадать с version в buildozer.spec (проверяется тестом)
 
 
 def rub(val):
@@ -1781,10 +1781,27 @@ class ClientsScreen(Screen):
             if not (k == 0 and w == 'закупка'):
                 back += diff
         if day is None:
-            head = ((f"[b]осталось: [color=#FF8A80]{rub(now)} р[/color][/b]" if now > 0.004
+            bought = -moves[0][2] if moves and moves[0][1] == 'закупка' else now + max(0.0, back)
+            pct = int(max(0.0, min(1.0, (bought - now) / bought)) * 100) if bought > 0.004 else 100
+            _nb = lambda v: rub(v).replace(' ', '\u00a0')
+            head = ((f"[b]осталось: [color=#FF8A80]{_nb(now)}\u00a0р[/color][/b]" if now > 0.004
                      else "[b][color=#5FD39B]окуплен[/color][/b]")
-                    + (f"\n[size=17sp]вернулось: [b][color=#8FE6B0]{rub(back)} р[/color][/b][/size]" if back > 0 else ""))
-            content.add_widget(self._gr_panel([self._gr_auto_label(head, font='22sp')], pad=8))
+                    + (f"\n[size=15sp][color=#AAB4C8]рулон [b]{_nb(bought)}[/b] = вернулось "
+                       f"[b][color=#8FE6B0]{_nb(max(0.0, back))}[/color][/b] + осталось "
+                       f"[b][color=#FF8A80]{_nb(now)}[/color][/b][/color][/size]" if bought > 0.004 else ""))
+            bar = Widget(size_hint_y=None, height=_sp(14))
+
+            def _draw_bar(*a, w=bar, f=pct / 100.0):
+                w.canvas.clear()
+                with w.canvas:
+                    Color(0.30, 0.18, 0.20, 1)
+                    RoundedRectangle(pos=w.pos, size=w.size, radius=[_sp(6)])
+                    Color(0.30, 0.75, 0.50, 1)
+                    if f > 0:
+                        RoundedRectangle(pos=w.pos, size=(max(_sp(12), w.width * f), w.height), radius=[_sp(6)])
+            bar.bind(pos=_draw_bar, size=_draw_bar)
+            pl = self._gr_auto_label(f"[color=#AAB4C8]окуплено [b][color=#FFFFFF]{pct}%[/color][/b][/color]", font='13sp')
+            content.add_widget(self._gr_panel([self._gr_auto_label(head, font='22sp'), bar, pl], pad=8))
             content.add_widget(self._gr_auto_label(
                 "[color=#AAB4C8]с каждого заказа в рулон идёт: заплатил клиент − Олегу за печать.\n"
                 "Нажмите строку — подробно.[/color]", font='13sp'))
