@@ -69,7 +69,7 @@ def format_num_simple(val):
     return money(val)
 
 
-APP_VERSION = "4.42"   # должна совпадать с version в buildozer.spec (проверяется тестом)
+APP_VERSION = "4.43"   # должна совпадать с version в buildozer.spec (проверяется тестом)
 
 
 def rub(val):
@@ -5957,6 +5957,12 @@ class ClientsScreen(Screen):
                 return False, 'Исполнитель заказа не найден. Ничего не изменено'
             cr = cands[0]
         snap = snapshot(app)
+        # Рулоны до исправления: если позже рулон уже окупился и шла прибыль,
+        # разница от исправления берётся из этой прибыли, а не возвращается в минус рулона.
+        _roll_cards = self._payback_roll_cards(app)
+        _roll_before = {c.get('cid'): safe_float(c.get('debt', 0)) for c in _roll_cards}
+        _old_oid = item.get('oid')
+        _log_pos = next((k for k, p_ in enumerate(app.profit_log) if _old_oid and p_.get('oid') == _old_oid), None)
         old_override = getattr(self, '_order_date_override', None)
         msgs = []
         old_stub = self._stub_popup
@@ -5984,6 +5990,7 @@ class ClientsScreen(Screen):
             for p_ in app.profit_log:
                 if p_.get('oid') == new_item['oid']:
                     p_['date'] = old_date
+            self._edit_keep_payback(app, new_item, _roll_cards, _roll_before, _log_pos)
             app._op = 'исправление заказа: ' + str(new_item.get('desc', ''))
             if app.save_data() is not True:
                 raise OSError('Сохранение не подтверждено')
@@ -6000,6 +6007,85 @@ class ClientsScreen(Screen):
             self._stub_popup = old_stub
         self.refresh_list()
         return True, 'Исправлено'
+
+    @staticmethod
+    def _payback_roll_cards(app):
+        """Карточки окупаемости: БЕЛЫЙ, ЧЕРНЫЙ, ПЛЁНКА (те, что есть)."""
+        _, _, w, b = app.get_special_clients()
+        out = []
+        for i in (w, b, app.plenka_index()):
+            if i is not None and app.clients[i] not in out:
+                out.append(app.clients[i])
+        return out
+
+    @staticmethod
+    def _later_banner_orders(app, log_pos):
+        """Банерные (и плёночные своей печатью) заказы, записанные ПОСЛЕ исправляемого, с прибылью > 0:
+        [(запись прибыли, позиция заказа)]. Прибыль с них появляется только когда рулон уже окупился."""
+        if log_pos is None:
+            return []
+        items = {}
+        for c in app.clients:
+            if c.get('is_creditor'):
+                continue
+            for h in c.get('history', []):
+                if h.get('oid'):
+                    items[h['oid']] = h
+        out = []
+        for p_ in app.profit_log[log_pos + 1:]:
+            h = items.get(p_.get('oid'))
+            if not h or safe_float(p_.get('profit')) <= 0:
+                continue
+            m = h.get('mode') or ''
+            banner = ('banner_white' in m or 'banner_black' in m) and not h.get('his_material')
+            plenka = 'plenka' in m and not h.get('via_malevich')
+            if banner or plenka:
+                out.append((p_, h))
+        return out
+
+    @staticmethod
+    def _edit_keep_payback(app, new_item, cards, before, log_pos):
+        """После исправления заказа: если минус рулона вырос, а позже рулон уже окупался и шла прибыль —
+        минус возвращается как был, а разницу «доплачивают» в рулон те более поздние заказы
+        (их прибыль меньше, в рулон больше) — как если бы исправленная цена была с самого начала."""
+        oid = new_item.get('oid')
+        logs = [p_ for p_ in app.profit_log if oid and p_.get('oid') == oid]
+        if len(logs) == 1 and log_pos is not None:
+            app.profit_log.remove(logs[0])                 # исправленный заказ — на своё место по порядку
+            app.profit_log.insert(min(log_pos, len(app.profit_log)), logs[0])
+        later = ClientsScreen._later_banner_orders(app, log_pos)
+        for c in cards:
+            cid = c.get('cid')
+            if not cid or cid not in before:
+                continue
+            extra = round(safe_float(c.get('debt', 0)) - before[cid], 2)
+            for log, h in later:
+                if extra <= 0.004:
+                    break
+                avail = round(safe_float(log.get('profit')), 2)
+                if avail <= 0.004:
+                    continue
+                if h.get('banner_deduction_id') == cid:
+                    key = 'banner_deduction'
+                elif h.get('banner_deduction2_id') == cid:
+                    key = 'banner_deduction2'
+                elif safe_float(h.get('banner_deduction')) <= 0:
+                    key = 'banner_deduction'
+                elif safe_float(h.get('banner_deduction2')) <= 0:
+                    key = 'banner_deduction2'
+                else:
+                    continue
+                move = round(min(extra, avail), 2)
+                c['debt'] = format_num_simple(round(safe_float(c.get('debt', 0)) - move, 2))
+                app.profit_correction = str(round(safe_float(app.profit_correction) - move, 2))
+                h[key] = round(safe_float(h.get(key)) + move, 2)
+                h[key + '_id'] = cid
+                if key == 'banner_deduction2':
+                    h['banner_deduction2_idx'] = next(
+                        (i for i, x in enumerate(app.clients) if x is c), h.get('banner_deduction2_idx'))
+                log['profit'] = round(avail - move, 2)
+                log['to_roll'] = round(safe_float(log.get('to_roll')) + move, 2)
+                extra = round(extra - move, 2)
 
     def show_order_edit_list(self, client, prev_cb=None):
         app = App.get_running_app()
