@@ -69,7 +69,7 @@ def format_num_simple(val):
     return money(val)
 
 
-APP_VERSION = "4.43"   # должна совпадать с version в buildozer.spec (проверяется тестом)
+APP_VERSION = "4.44"   # должна совпадать с version в buildozer.spec (проверяется тестом)
 
 
 def rub(val):
@@ -1997,7 +1997,7 @@ class ClientsScreen(Screen):
 
         def bucket(mk):
             return months.setdefault(mk, {'revenue': 0.0, 'profit': 0.0, 'orders': 0, 'm2': {}, 'roll_m': {},
-                                          'clients': {}})
+                                          'clients': {}, 'clean': 0.0})
         names = {'banner_white': 'белый', 'banner_black': 'чёрный', 'client_material': 'мат. клиента'}
         since = self._stats_since()
         for c in app.clients:
@@ -2013,6 +2013,10 @@ class ClientsScreen(Screen):
                 val = safe_float(h.get('sum'))
                 bk['revenue'] += val
                 bk['orders'] += 1
+                try:                            # чистыми (4.44): заказ − печать − материал с обрезком
+                    bk['clean'] += val - safe_float(h.get('print_cost')) - app.order_material_cost(h)
+                except Exception:
+                    bk['clean'] += val - safe_float(h.get('print_cost'))
                 nm = str(c.get('name', ''))
                 bk['clients'][nm] = bk['clients'].get(nm, 0.0) + val
                 mode = str(h.get('mode', ''))
@@ -2153,6 +2157,19 @@ class ClientsScreen(Screen):
                 return (int(mk[3:5]), int(mk[0:2]))
             except ValueError:
                 return (0, 0)
+        if months:                              # 4.44: чистая прибыль по месяцам — коротко, сверху
+            cl = ["[b][size=18sp]ЧИСТАЯ ПРИБЫЛЬ ПО МЕСЯЦАМ[/size][/b]"]
+            for mk in sorted(months, key=_key, reverse=True):
+                try:
+                    t_ = f"{mnames[int(mk[0:2])]} 20{mk[3:5]}"
+                except (ValueError, IndexError):
+                    t_ = mk
+                v_ = months[mk].get('clean', 0.0)
+                cl.append(f"{t_} — [b][color={'#8FE6B0' if v_ >= 0 else '#FF6B6B'}]"
+                          f"{'-' if v_ < 0 else ''}{rub(abs(v_))} р[/color][/b]")
+            cl.append("[color=#7F8A99]заказы − печать − материал[/color]")
+            grid.add_widget(self._gr_panel([self._gr_auto_label("\n".join(cl), font='15sp', color=GR_TEXT,
+                                                                halign='left')], pad=10))
         if not months:
             grid.add_widget(self._gr_auto_label("[color=#7A8494]Пока нет заказов[/color]", font='15sp'))
         else:                                   # за всё время: сколько заказал каждый клиент

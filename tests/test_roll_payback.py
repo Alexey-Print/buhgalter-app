@@ -577,6 +577,8 @@ class RollPaybackTests(unittest.TestCase):
         self.assertEqual(st[mk]['revenue'], 1200)
         self.assertEqual(st[mk]['m2'], {'белый': 6})
         self.assertEqual(st[mk]['clients'], {'САША': 1200})
+        self.assertAlmostEqual(st[mk]['clean'],                           # 4.44: чистыми по месяцу
+                               1200 - self.app.order_material_cost(self.sasha['history'][-1]), places=2)
         self.screen.show_month_stats()
         self.assertEqual(self.screen.client_ordered_total(self.sasha), (1200, 1200))
         self.sasha['ordered_adj'] = 800                                   # правка
