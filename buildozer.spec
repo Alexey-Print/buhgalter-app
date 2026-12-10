@@ -6,7 +6,7 @@ package.domain = com.aleksey
 
 source.dir = .
 source.include_exts = py,png,jpg,jpeg,json
-source.exclude_dirs = tests,backups,.git,signing,exports,import
+source.exclude_dirs = tests,backups,.git,signing,exports,import,tools
 source.exclude_patterns = business_data.json*,run_checks.py
 
 version = 4.44
@@ -25,8 +25,6 @@ android.permissions =
 android.archs = arm64-v8a
 android.allow_backup = 1
 android.api = 33
-# 10.12.2026: закреплено — без этого buildozer брал несуществующую build-tools 38.0.0rc1
-android.build_tools_version = 35.0.0
 android.minapi = 24
 android.ndk = 28c
 android.accept_sdk_license = True
