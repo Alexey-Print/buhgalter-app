@@ -29,7 +29,11 @@
 - **Только когда Алексей попросит.**
 - Поднять номер одинаково в `buildozer.spec` (`version`) и в `main.py` (`APP_VERSION`) — это проверяется тестом.
 - Commit в `main` со словами **`[build apk]`** в описании → GitHub Actions сам проверяет, собирает, подписывает и кладёт APK. Без этих слов сборки нет.
-- Готовый APK всегда здесь: https://github.com/Alexey-Print/buhgalter-app/raw/apk-downloads/uchet-latest.apk — эту ссылку и дать Алексею. Новая версия ставится поверх старой без потери данных.
+- Дождаться, пока сборка в GitHub Actions закончится успешно (workflow «Build APK»).
+- Готовый APK лежит в ветке `apk-downloads`: `uchet-latest.apk` (+ `VERSION.txt` — версия и commit, `SHA256SUMS.txt`). Тот же файл — в артефакте `uchet-apk` и в GitHub Release.
+- Проверить, что в `VERSION.txt` нужная версия и твой commit.
+- **Отдать Алексею сам файл APK в чат** (как в проектах «Регистратор» и «Моё время»), назвав его `Uchet-X.YY.apk`. Не ссылку и не «скачайте из GitHub». Ссылку https://github.com/Alexey-Print/buhgalter-app/raw/apk-downloads/uchet-latest.apk — только дополнительно.
+- Новая версия ставится поверх старой без потери данных.
 
 ## Нельзя
 - Присылать в чат пароли и токены.
