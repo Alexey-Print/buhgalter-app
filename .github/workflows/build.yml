@@ -3,7 +3,7 @@ name: Build APK
 # Сборка только по commit со словами [build apk] в описании (или вручную). Остальные commits ничего не собирают.
 on:
   push:
-    branches: [claude-fixes-2026-11-05]
+    branches: [main, claude-fixes-2026-11-05]
   workflow_dispatch:
 
 permissions:
