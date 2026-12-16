@@ -69,7 +69,7 @@ def format_num_simple(val):
     return money(val)
 
 
-APP_VERSION = "4.45"   # должна совпадать с version в buildozer.spec (проверяется тестом)
+APP_VERSION = "4.46"   # должна совпадать с version в buildozer.spec (проверяется тестом)
 
 
 def rub(val):
@@ -4829,7 +4829,11 @@ class ClientsScreen(Screen):
                     return
                 self.refresh_list()
                 pop.dismiss()
-                self.safe_transition(parent_pop, self.show_client_choice_menu, client_idx, creditor_idx="unselected")
+                _k = getattr(parent_pop, '_printer_kind', None)
+                if _k:
+                    self.safe_transition(parent_pop, self.show_printer_choice_menu, client_idx, _k, getattr(parent_pop, '_printer_prev', None))
+                else:
+                    self.safe_transition(parent_pop, self.show_client_choice_menu, client_idx, creditor_idx="unselected")
 
         btn_save = RoundedButton(text="ДОБАВИТЬ", bg_color=(0.2, 0.6, 0.4, 1), height=90, size_hint_y=None, bold=True)
         btn_save.bind(on_release=save_creditor)
@@ -4839,7 +4843,180 @@ class ClientsScreen(Screen):
         content.add_widget(self.get_bottom_buttons(pop, cancel_text="ОТМЕНА"))
         pop.open()
 
+    # ── 4.46 (16.12, Алексей): сначала «на чём печатаем», потом «кто печатает», потом цена ──
+    def _order_menu_shell(self, idx, tag_text=None):
+        app = App.get_running_app()
+        c_name = app.clients[idx].get('name', '')
+        _odate = getattr(self, '_order_date_override', None)
+        content = BoxLayout(orientation='vertical', spacing=_sp(8), padding=[18, 6, 18, 16])
+        pop = TopMenuPopup(title="", content=content, size_hint=(0.95, 0.92))
+        pop.title_size = '1sp'
+        pop.background = ''
+        pop.background_color = GR_BG
+        head = BoxLayout(orientation='vertical', size_hint_y=None, height=_sp(70), spacing=2)
+        lbl_name = Label(text=f"[b]{c_name}[/b]", markup=True, font_size='28sp', color=GR_TEXT,
+                         halign='center', valign='middle', shorten=True, shorten_from='right', size_hint_y=0.62)
+        lbl_name.bind(size=lambda s_, v: setattr(s_, 'text_size', v))
+        lbl_sub = Label(text=(f"Дописать в заказ за {_odate}" if _odate else "Новый заказ"),
+                        font_size='15sp', color=((1, 0.84, 0.31, 1) if _odate else GR_SUB),
+                        halign='center', valign='top', size_hint_y=0.38)
+        lbl_sub.bind(size=lambda s_, v: setattr(s_, 'text_size', v))
+        head.add_widget(lbl_name)
+        head.add_widget(lbl_sub)
+        content.add_widget(head)
+        if tag_text:
+            tag = BgLabel(text=tag_text, font_size='15sp', color=GR_TEXT, halign='center', valign='middle',
+                          size_hint_y=None, height=_sp(34), radius=GR_RADIUS)
+            tag.bg_color = list(GR_ACCENT)
+            tag.bind(size=lambda s_, v: setattr(s_, 'text_size', v))
+            content.add_widget(tag)
+        return pop, content
+
+    def _order_menu_bottom(self, pop, content, prev_cb):
+        row = BoxLayout(orientation='horizontal', spacing=12, size_hint_y=None, height=_sp(52))
+        for txt, back in (("Назад", True), ("Закрыть", False)):
+            b = RoundedButton(text=txt, bg_color=GR_PANEL, font_size='20sp', bold=True, size_hint_x=0.5, radius=GR_RADIUS)
+            b.border_color = list(GR_BORDER)
+
+            def _do(x, back=back):
+                if getattr(pop, 'is_dismissing_flag', False): return
+                pop.is_dismissing_flag = True
+                pop.dismiss()
+                if back and prev_cb: Clock.schedule_once(lambda dt: prev_cb(), 0.15)
+            b.bind(on_release=_do)
+            row.add_widget(b)
+        content.add_widget(row)
+
+    def _oleg_idx(self):
+        app = App.get_running_app()
+        for i, c in enumerate(app.clients):
+            if c.get('is_creditor') and str(c.get('name', '')).strip().lower().startswith('олег'):
+                return i
+        return None
+
+    def _mat_button(self, title, note, height=64, small=False):
+        if small:
+            b = RoundedButton(text=title, markup=True, font_size='15sp', size_hint=(0.45, None), height=_sp(40),
+                              pos_hint={'center_x': 0.5}, radius=GR_RADIUS, bg_color=GR_PANEL)
+            b.border_color = list(GR_BORDER)
+            b.color = GR_SUB
+            return b
+        b = RoundedButton(text=f"[size=21sp][b]{title}[/b][/size]\n[size=14sp][color=#D6E4F5]{note}[/color][/size]",
+                          markup=True, size_hint_y=None, height=_sp(height), radius=GR_RADIUS, bg_color=GR_ACCENT)
+        b.halign = 'center'
+        return b
+
     def show_client_choice_menu(self, idx, creditor_idx="unselected", prev_cb=None):
+        """Шаг 1: на чём печатаем. creditor_idx задан (заказ из карточки печатника) — печатника не спрашиваем."""
+        app = App.get_running_app()
+        if not app:
+            return
+        has_fixed = creditor_idx != "unselected"
+        self._mat_tag = None
+        pop, content = self._order_menu_shell(idx)
+        q = Label(text="На чём печатаем?", font_size='17sp', color=GR_SUB, size_hint_y=None, height=_sp(30))
+        content.add_widget(q)
+        me = lambda: self.show_client_choice_menu(idx, creditor_idx, prev_cb)
+
+        if has_fixed:
+            if creditor_idx is None:
+                b_note = "печатаю сам"
+            else:
+                _n = app.clients[creditor_idx].get('name', '')
+                b_note = (f"материал {_n} — метры не спишутся" if app.clients[creditor_idx].get('own_material')
+                          else f"печатает {_n} — метры спишутся")
+            b1 = self._mat_button("Банер (мой рулон)", b_note)
+        else:
+            b1 = self._mat_button("Банер у Олега", "мой рулон — метры спишутся")
+        b2 = self._mat_button("Банер привёз я", "метры не спишутся")
+        b3 = self._mat_button("Материал клиента", "метры не спишутся")
+        b4 = self._mat_button("плёнка", "", small=True)
+
+        def _go(kind):
+            if getattr(pop, 'is_dismissing_flag', False): return
+            self._mat_tag = 'privez' if kind == 'privez' else None
+            if kind == 'banner':
+                pr = creditor_idx if has_fixed else self._oleg_idx()
+                if not has_fixed and pr is None:
+                    self.safe_transition(pop, self.show_printer_choice_menu, idx, kind, me)
+                    return
+                self.safe_transition(pop, self.show_banner_color_menu, idx, via_malevich=(pr is not None),
+                                     creditor_idx=pr, prev_cb=me)
+                return
+            if has_fixed:
+                mode = 'plenka' if kind == 'plenka' else 'client_material'
+                self.safe_transition(pop, self.show_price_popup, idx, mode=mode, via_malevich=(creditor_idx is not None),
+                                     creditor_idx=creditor_idx, prev_cb=me)
+                return
+            self.safe_transition(pop, self.show_printer_choice_menu, idx, kind, me)
+
+        b1.bind(on_release=lambda x: _go('banner'))
+        b2.bind(on_release=lambda x: _go('privez'))
+        b3.bind(on_release=lambda x: _go('cm'))
+        b4.bind(on_release=lambda x: _go('plenka'))
+        for w in (b1, b2, b3, Widget(size_hint_y=None, height=_sp(4)), b4, Widget()):
+            content.add_widget(w)
+        self._order_menu_bottom(pop, content, prev_cb)
+        pop.open()
+
+    def show_printer_choice_menu(self, idx, kind, prev_cb=None):
+        """Шаг 2: кто печатает (для «Банер привёз я», «Материал клиента», плёнки)."""
+        app = App.get_running_app()
+        if not app:
+            return
+        tags = {'privez': "Банер привёз я · метры не спишутся", 'cm': "Материал клиента · метры не спишутся",
+                'plenka': "Плёнка", 'banner': "Банер (мой рулон)"}
+        pop, content = self._order_menu_shell(idx, tags.get(kind, ''))
+        content.add_widget(Label(text="Кто печатает?", font_size='17sp', color=GR_SUB, size_hint_y=None, height=_sp(30)))
+        me = lambda: self.show_printer_choice_menu(idx, kind, prev_cb)
+        grid = GridLayout(cols=1, spacing=_sp(7), size_hint_y=None)
+        grid.bind(minimum_height=grid.setter('height'))
+        scroll = ScrollView()
+
+        def _pick(pr):
+            if getattr(pop, 'is_dismissing_flag', False): return
+            self._mat_tag = 'privez' if kind == 'privez' else None
+            if kind == 'banner':
+                self.safe_transition(pop, self.show_banner_color_menu, idx, via_malevich=(pr is not None),
+                                     creditor_idx=pr, prev_cb=me)
+                return
+            mode = 'plenka' if kind == 'plenka' else 'client_material'
+            self.safe_transition(pop, self.show_price_popup, idx, mode=mode, via_malevich=(pr is not None),
+                                 creditor_idx=pr, prev_cb=me)
+
+        rows = [(i, app.clients[i].get('name', '')) for i, c in enumerate(app.clients) if c.get('is_creditor')]
+        rows.append((None, "Печатаю сам"))
+        for pr, name in rows:
+            if pr is None:
+                note = "никому не плачу, всё в прибыль"
+            elif kind == 'plenka':
+                note = ("его плёнка — плачу за печать" if app.clients[pr].get('own_material')
+                        else "моя плёнка — метры спишутся")
+            else:
+                note = "плачу за печать"
+            b = RoundedButton(text=f"[size=19sp][b]{name}[/b][/size]\n[size=13sp][color=#ADB5BF]{note}[/color][/size]",
+                              markup=True, size_hint_y=None, height=_sp(56), radius=GR_RADIUS, bg_color=GR_PANEL)
+            b.border_color = list(GR_BORDER)
+            b.halign = 'left'
+            b.padding = [_sp(16), 0]
+            b.bind(size=lambda s_, v: setattr(s_, 'text_size', (v[0], None)))
+            b.bind(on_release=lambda x, pr=pr: _pick(pr))
+            grid.add_widget(b)
+        b_add = RoundedButton(text="+ Добавить имя", font_size='14sp', size_hint=(0.6, None), height=_sp(36),
+                              pos_hint={'center_x': 0.5}, radius=GR_RADIUS, bg_color=GR_BG)
+        b_add.border_color = list(GR_BORDER)
+        b_add.color = GR_SUB
+        pop._printer_kind = kind
+        pop._printer_prev = prev_cb
+        b_add.bind(on_release=lambda x: self.open_quick_add_creditor(pop, idx))
+        grid.add_widget(b_add)
+        scroll.add_widget(grid)
+        content.add_widget(scroll)
+        self._order_menu_bottom(pop, content, prev_cb)
+        pop.open()
+
+    def show_client_choice_menu_old(self, idx, creditor_idx="unselected", prev_cb=None):
+        """Прежнее окно «Новый заказ» (до 4.46). Не вызывается, оставлено для отката."""
         app = App.get_running_app()
         if not app:
             return
@@ -5157,6 +5334,8 @@ class ClientsScreen(Screen):
         self.in_p = TextInput(background_normal='', background_active='', background_color=(0.17, 0.20, 0.27, 1), foreground_color=(1, 1, 1, 1), hint_text_color=(0.55, 0.6, 0.68, 1), cursor_color=(0.2, 0.75, 0.84, 1), text=str(app.prices[0] if "banner" in mode else app.plenka_prices[0]), hint_text="Цена...", input_type='number', input_filter='float', multiline=False, font_size='32sp', halign='center', size_hint_y=None, height=110)
         self.build_price_grid(mode)
         titles = {"client_material": "ЦЕНА ПЕЧАТИ (МАТЕРИАЛ КЛИЕНТА)", "banner_white": "ВЫБОР ЦЕНЫ (БЕЛЫЙ БАНЕР)", "banner_black": "ВЫБОР ЦЕНЫ (ЧЕРНЫЙ БАНЕР)", "malevich_banner": "МАЛЕВИЧ: ВЫБОР ЦЕНЫ БАНЕРА", "malevich_plenka_gloss": "МАЛЕВИЧ: ПЛЕНКА ГЛЯНЕЦ", "malevich_plenka_matte": "МАЛЕВИЧ: ПЛЕНКА МАТОВАЯ"}
+        if mode == "client_material" and getattr(self, '_mat_tag', None) == 'privez':
+            titles["client_material"] = "ЦЕНА ПЕЧАТИ (БАНЕР ПРИВЁЗ Я)"
         pop = AppPopup(title=titles.get(mode, "ВЫБОР ЦЕНЫ (ПЛЕНКА)"), content=scroll, size_hint=(0.9, 0.85))
         btn_next = RoundedButton(text="ДАЛЕЕ >>>", bg_color=(0.2, 0.65, 0.42, 1), height=135, size_hint_y=None, bold=True, font_size='26sp')
 
@@ -5233,6 +5412,9 @@ class ClientsScreen(Screen):
         self.current_calc_price, self.current_calc_mode = float(price), mode
         descs = {"client_material": "МАТ. КЛИЕНТА", "banner_white": "БЕЛЫЙ БАНЕР", "banner_black": "ЧЕРНЫЙ БАНЕР", "malevich_banner": "БАНЕР", "plenka_gloss": "ПЛЕНКА ГЛЯНЕЦ", "plenka_matte": "ПЛЕНКА МАТОВАЯ"}
         badges = {"client_material": "М-КЛ", "banner_white": "Б-БАН", "banner_black": "Ч-БАН", "malevich_banner": "БАН", "plenka_gloss": "П-ГЛ", "plenka_matte": "П-МТ"}
+        if getattr(self, '_mat_tag', None) == 'privez':
+            descs["client_material"] = "БАНЕР ПРИВЁЗ Я"
+            badges["client_material"] = "ПРИВ"
         bgs = {"client_material": (0.45, 0.32, 0.12, 1), "banner_white": (0.05, 0.3, 0.65, 1), "banner_black": (0.15, 0.15, 0.15, 1), "malevich_banner": (0.1, 0.45, 0.85, 1), "plenka_gloss": (0.15, 0.6, 0.35, 1), "plenka_matte": (0.11, 0.48, 0.28, 1)}
         _is_creditor_client = app.clients[idx].get('is_creditor')
         _show_print_cost = via_malevich and not _is_creditor_client
@@ -5725,6 +5907,8 @@ class ClientsScreen(Screen):
             }
             if price is not None: hist_item['price'] = price
             if badge is not None: hist_item['badge'] = badge
+            if mode == 'client_material' and getattr(self, '_mat_tag', None) == 'privez':
+                hist_item['privez'] = True        # 4.46: мой банер, привёз отдельно — метры не списываются
             _fid = getattr(self, '_calc_file_id', None)
             if via_malevich and _fid:
                 hist_item['file_id'] = _fid           # один файл печати — раскладка вместе
