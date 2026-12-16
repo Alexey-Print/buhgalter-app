@@ -69,7 +69,7 @@ def format_num_simple(val):
     return money(val)
 
 
-APP_VERSION = "4.44"   # должна совпадать с version в buildozer.spec (проверяется тестом)
+APP_VERSION = "4.45"   # должна совпадать с version в buildozer.spec (проверяется тестом)
 
 
 def rub(val):
@@ -4864,10 +4864,10 @@ class ClientsScreen(Screen):
         head.add_widget(lbl_sub)
         content.add_widget(head)
         state = {'creditor_idx': creditor_idx}
-        top_box = BoxLayout(orientation='vertical', spacing=14, size_hint_y=None, height=344)
-        b_baner = RoundedButton(text="Банер", height=110, size_hint_y=None, font_size='26sp', bold=True, radius=GR_RADIUS)
-        b_plenka = RoundedButton(text="Плёнка", height=110, size_hint_y=None, font_size='26sp', bold=True, radius=GR_RADIUS)
-        b_cm = RoundedButton(text="Материал клиента", height=96, size_hint_y=None, font_size='22sp', bold=True, radius=GR_RADIUS)
+        top_box = BoxLayout(orientation='vertical', spacing=14, size_hint_y=None, height=418)
+        b_baner = RoundedButton(text="[size=26sp][b]Банер[/b][/size]", markup=True, height=150, size_hint_y=None, font_size='15sp', bold=True, radius=GR_RADIUS)
+        b_plenka = RoundedButton(text="[size=26sp][b]Плёнка[/b][/size]", markup=True, height=110, size_hint_y=None, font_size='15sp', bold=True, radius=GR_RADIUS)
+        b_cm = RoundedButton(text="[size=22sp][b]Материал клиента[/b][/size]", markup=True, height=130, size_hint_y=None, font_size='15sp', bold=True, radius=GR_RADIUS)
         top_box.add_widget(b_baner)
         top_box.add_widget(b_plenka)
         top_box.add_widget(b_cm)
@@ -4928,6 +4928,18 @@ class ClientsScreen(Screen):
         anim_arrow = Animation(opacity=0.25, duration=0.7) + Animation(opacity=1.0, duration=0.7)
         anim_arrow.repeat = True
 
+        def _his_mat(c_idx):
+            return c_idx is not None and bool(app.clients[c_idx].get('own_material'))
+
+        def _who_note(c_idx):
+            """Подпись под кнопкой печатника: чей материал (16.12 — чтобы было понятно)."""
+            if c_idx is None:
+                return "на моём рулоне"
+            return "на своём материале" if _his_mat(c_idx) else "на моём банере"
+
+        def _small(t):
+            return f"\n[color=#C9D6E8]{t}[/color]"
+
         def update_selection():
             is_selected = state['creditor_idx'] != "unselected"
             if is_selected:
@@ -4943,11 +4955,19 @@ class ClientsScreen(Screen):
                 anim_arrow.start(arrow_up_w)
                 source_box.height = 145
                 lbl_source.bg_color = list(GR_PANEL)
-                if state['creditor_idx'] is None:
-                    cr_disp = "Свой рулон"
+                _ci = state['creditor_idx']
+                if _ci is None:
+                    cr_disp = "сам"
+                    b_note = "мой рулон — метры спишутся"
                 else:
-                    cr_disp = app.clients[state['creditor_idx']].get('name', '')
-                lbl_source.text = f"[color=#ADB5BF]Печать:[/color] [color=#FFFFFF][b]{cr_disp}[/b][/color]"
+                    cr_disp = app.clients[_ci].get('name', '')
+                    b_note = (f"материал {cr_disp} — метры не спишутся" if _his_mat(_ci)
+                              else f"мой рулон, печатает {cr_disp} — метры спишутся")
+                lbl_source.text = (f"[color=#ADB5BF]Печатает:[/color] [color=#FFFFFF][b]{cr_disp}[/b][/color]"
+                                   f"  [color=#ADB5BF]({_who_note(_ci)})[/color]")
+                b_baner.text = "[size=26sp][b]Банер[/b][/size]" + _small(b_note)
+                b_plenka.text = "[size=26sp][b]Плёнка[/b][/size]"
+                b_cm.text = "[size=22sp][b]Материал клиента[/b][/size]" + _small("метры не списываются")
                 b_baner.color = GR_TEXT
                 b_plenka.color = GR_TEXT
                 b_cm.color = GR_TEXT
@@ -4976,20 +4996,22 @@ class ClientsScreen(Screen):
                 _draw_arrows_fn(arrow_down_w, 'down')
                 anim_arrow.start(arrow_down_w)
                 lbl_source.bg_color = [0, 0, 0, 0]
-                lbl_source.text = "[color=#FFFFFF][b]Источник печати[/b][/color]"
+                lbl_source.text = "[color=#FFFFFF][b]Кто печатает? Выбери ниже[/b][/color]"
+                b_baner.text = "[size=26sp][b]Банер[/b][/size]"
+                b_plenka.text = "[size=26sp][b]Плёнка[/b][/size]"
+                b_cm.text = "[size=22sp][b]Материал клиента[/b][/size]"
             for b, c_idx in creditor_btns:
                 Animation.cancel_all(b)
-                if c_idx is None:          # «Свой рулон» виден всегда (раньше — только после выбора исполнителя)
-                    b.height = 110
+                if c_idx is None:          # «Печатаю сам» виден всегда (раньше — только после выбора исполнителя)
+                    b.height = 130
                     b.opacity = 1
                 if state['creditor_idx'] == c_idx:
                     b.bg_color = list(GR_ACCENT)
                     b.border_color = [0, 0, 0, 0]
-                    b.text = f"[b]{b.base_text}[/b]"
                 else:
                     b.bg_color = list(GR_PANEL)
                     b.border_color = list(GR_BORDER)
-                    b.text = f"[b]{b.base_text}[/b]"
+                b.text = f"[size=22sp][b]{b.base_text}[/b][/size]" + _small(_who_note(c_idx))
             if is_selected:
                 btn_add.height = 96          # «+ Добавить имя» видна всегда
                 btn_add.opacity = 1
@@ -5012,8 +5034,8 @@ class ClientsScreen(Screen):
         m_indices = [i for i, c in enumerate(app.clients) if c.get('is_creditor')]
         for i in m_indices:
             name = app.clients[i].get('name', '')
-            c_box = BoxLayout(orientation='horizontal', spacing=8, size_hint_y=None, height=100)
-            btn_c = RoundedButton(markup=True, size_hint_x=0.78, font_size='22sp', radius=GR_RADIUS, bg_color=GR_PANEL)
+            c_box = BoxLayout(orientation='horizontal', spacing=8, size_hint_y=None, height=130)
+            btn_c = RoundedButton(markup=True, size_hint_x=0.78, font_size='15sp', radius=GR_RADIUS, bg_color=GR_PANEL)
             btn_c.halign = 'left'
             btn_c.padding = [24, 0]
             btn_c.base_text = name
@@ -5035,8 +5057,8 @@ class ClientsScreen(Screen):
         mid_arrow_w.bind(pos=lambda w,*a: _draw_arrows_fn(w, 'down'), size=lambda w,*a: _draw_arrows_fn(w, 'down'))
         creditors_grid.add_widget(mid_arrow_w)
 
-        btn_svoy = RoundedButton(markup=True, height=0, size_hint_y=None, font_size='22sp', opacity=0, radius=GR_RADIUS, bg_color=GR_PANEL)
-        btn_svoy.base_text = "Свой рулон"
+        btn_svoy = RoundedButton(markup=True, height=0, size_hint_y=None, font_size='15sp', opacity=0, radius=GR_RADIUS, bg_color=GR_PANEL)
+        btn_svoy.base_text = "Печатаю сам"
         btn_svoy.bind(on_release=lambda x: on_creditor_select(x, None))
         creditor_btns.append((btn_svoy, None))
         creditors_grid.add_widget(btn_svoy)
