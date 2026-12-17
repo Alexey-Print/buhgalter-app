@@ -69,7 +69,7 @@ def format_num_simple(val):
     return money(val)
 
 
-APP_VERSION = "4.46"   # должна совпадать с version в buildozer.spec (проверяется тестом)
+APP_VERSION = "4.47"   # должна совпадать с version в buildozer.spec (проверяется тестом)
 
 
 def rub(val):
@@ -5941,8 +5941,15 @@ class ClientsScreen(Screen):
                 if badge is not None: m_hist_item['badge'] = badge
                 app.clients[creditor_idx]['history'].append(m_hist_item)
             # Любой баннерный заказ гасит общий минус: сначала свой цвет, потом остаток — другой цвет
+            # 4.47: любой заказ (материал клиента, привезённый, допобработка, на материале исполнителя)
+            # сначала окупает рулон — своя доля (сумма − исполнителю) гасит минус банера; такси — нет.
+            # Своя печать плёнки по-прежнему гасит «ПЛЁНКА» (ниже).
             is_banner_order = ("banner_white" in mode) or ("banner_black" in mode)
-            if is_banner_order and val > 0 and not hist_item.get('his_material'):
+            _plenka_own = ('plenka' in mode and not via_malevich and not c.get('is_creditor')
+                           and app.plenka_index() is not None)
+            _any_order = (not is_banner_order and mode != 'taxi' and not c.get('is_creditor')
+                          and not _plenka_own)
+            if (is_banner_order or _any_order) and val > 0:
                 primary_idx = b_idx if "banner_white" in mode else black_idx
                 secondary_idx = black_idx if "banner_white" in mode else b_idx
                 # рулон окупается из того, что остаётся мне после оплаты исполнителю
@@ -6260,7 +6267,7 @@ class ClientsScreen(Screen):
             if not h or safe_float(p_.get('profit')) <= 0:
                 continue
             m = h.get('mode') or ''
-            banner = ('banner_white' in m or 'banner_black' in m) and not h.get('his_material')
+            banner = m != 'taxi'                     # 4.47: в рулон идёт любой заказ, кроме такси
             plenka = 'plenka' in m and not h.get('via_malevich')
             if banner or plenka:
                 out.append((p_, h))
@@ -7149,6 +7156,7 @@ class BusinessApp(App):
         self.migrate_material_price()
         self.migrate_stats_since_from_zero()
         self.migrate_malevich_own_3011()
+        self.migrate_roll_any_1712()
         self._migrate_rolls_if_needed()
         self.save_data()
 
@@ -7239,6 +7247,61 @@ class BusinessApp(App):
                 r['price_m2'] = 45.0
                 break
         extra['price_m2_2311'] = True
+
+    def migrate_roll_any_1712(self):
+        """Однократно (4.47, просьба Алексея 17.12): заказы за 17.12.26 не на моём рулоне (материал клиента,
+        привезённый, доп.) ушли в прибыль — переносим их прибыль в окупаемость рулона, как по новому правилу:
+        сначала чёрный, остаток — белый. Каждый заказ — своей строкой в журнале."""
+        extra = getattr(self, '_extra_data', None)
+        if extra is None:
+            extra = self._extra_data = {}
+        if extra.get('roll_any_1712'):
+            return
+        _, _, w_idx, b_idx = self.get_special_clients()
+        items = {}
+        for c in self.clients:
+            if c.get('is_creditor'):
+                continue
+            for h in c.get('history', []):
+                if h.get('oid'):
+                    items[h['oid']] = h
+        for log in list(getattr(self, 'profit_log', None) or []):
+            if not str(log.get('date', '')).startswith('17.12.26'):
+                continue
+            h = items.get(log.get('oid'))
+            if not h:
+                continue
+            m = h.get('mode') or ''
+            if m == 'taxi' or 'banner_white' in m or 'banner_black' in m or 'plenka' in m:
+                continue
+            if safe_float(log.get('to_roll')) > 0.004 or safe_float(h.get('banner_deduction')) > 0.004:
+                continue
+            avail = round(safe_float(log.get('profit')), 2)
+            if avail <= 0.004:
+                continue
+            moved = 0.0
+            for key, ri in (('banner_deduction', b_idx), ('banner_deduction2', w_idx)):
+                if ri is None or avail - moved <= 0.004:
+                    continue
+                rc = self.clients[ri]
+                debt = safe_float(rc.get('debt', 0))
+                if debt <= 0.004:
+                    continue
+                d = round(min(debt, avail - moved), 2)
+                rc['debt'] = format_num_simple(round(debt - d, 2))
+                h[key] = d
+                h[key + '_id'] = rc['cid']
+                if key == 'banner_deduction2':
+                    h['banner_deduction2_idx'] = ri
+                moved = round(moved + d, 2)
+            if moved <= 0.004:
+                continue
+            self.profit_correction = str(round(safe_float(self.profit_correction) - moved, 2))
+            log['profit'] = round(avail - moved, 2)
+            log['to_roll'] = round(safe_float(log.get('to_roll')) + moved, 2)
+            self._op = f"заказ: {log.get('name', '')} {log.get('desc', '')} (в рулон, 17.12)"
+            self.save_data()
+        extra['roll_any_1712'] = True
 
     def migrate_oleg_black_2311(self):
         """Однократно (4.10): закупку чёрного 23.11.26 на 11 760 оплатил Олег — прибавить к моему долгу ему

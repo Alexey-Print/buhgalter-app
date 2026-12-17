@@ -54,7 +54,8 @@ class HisMaterialTests(unittest.TestCase):
         self.app.clients[bb]['debt'] = '1000'                 # минус чёрного рулона
         self.assertTrue(self.screen._final_save(self.nastya, '800 руб', None, 'banner_black', print_cost=500,
                                                 order_desc='1x1 x1шт', via_malevich=True, creditor_idx=self.mal))
-        self.assertEqual(float(self.app.clients[bb]['debt']), 1000)
+        # 4.47: метры не списываются, но доля (800 − 500) всё равно окупает рулон
+        self.assertEqual(float(self.app.clients[bb]['debt']), 700)
         self.assertEqual(self.app.rolls[1]['remain'], '30')
 
     def test_my_material_still_writes_off(self):
