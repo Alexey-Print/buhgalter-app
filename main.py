@@ -69,7 +69,7 @@ def format_num_simple(val):
     return money(val)
 
 
-APP_VERSION = "4.47"   # должна совпадать с version в buildozer.spec (проверяется тестом)
+APP_VERSION = "4.48"   # должна совпадать с version в buildozer.spec (проверяется тестом)
 
 
 def rub(val):
@@ -4930,11 +4930,17 @@ class ClientsScreen(Screen):
             b1 = self._mat_button("Банер у Олега", "мой рулон — метры спишутся")
         b2 = self._mat_button("Банер привёз я", "метры не спишутся")
         b3 = self._mat_button("Материал клиента", "метры не спишутся")
+        b_sam = None if has_fixed else self._mat_button("Печатаю сам", "никому не плачу — всё в прибыль")
         b4 = self._mat_button("плёнка", "", small=True)
 
         def _go(kind):
             if getattr(pop, 'is_dismissing_flag', False): return
             self._mat_tag = 'privez' if kind == 'privez' else None
+            if kind == 'sam':                  # 4.48: печатаю сам — сразу к цене, никому не плачу
+                self._mat_tag = 'sam'
+                self.safe_transition(pop, self.show_price_popup, idx, mode='client_material', via_malevich=False,
+                                     creditor_idx=None, prev_cb=me)
+                return
             if kind == 'banner':
                 pr = creditor_idx if has_fixed else self._oleg_idx()
                 if not has_fixed and pr is None:
@@ -4954,7 +4960,9 @@ class ClientsScreen(Screen):
         b2.bind(on_release=lambda x: _go('privez'))
         b3.bind(on_release=lambda x: _go('cm'))
         b4.bind(on_release=lambda x: _go('plenka'))
-        for w in (b1, b2, b3, Widget(size_hint_y=None, height=_sp(4)), b4, Widget()):
+        if b_sam is not None:
+            b_sam.bind(on_release=lambda x: _go('sam'))
+        for w in [b1, b2, b3] + ([b_sam] if b_sam is not None else []) + [Widget(size_hint_y=None, height=_sp(4)), b4, Widget()]:
             content.add_widget(w)
         self._order_menu_bottom(pop, content, prev_cb)
         pop.open()
@@ -5336,6 +5344,8 @@ class ClientsScreen(Screen):
         titles = {"client_material": "ЦЕНА ПЕЧАТИ (МАТЕРИАЛ КЛИЕНТА)", "banner_white": "ВЫБОР ЦЕНЫ (БЕЛЫЙ БАНЕР)", "banner_black": "ВЫБОР ЦЕНЫ (ЧЕРНЫЙ БАНЕР)", "malevich_banner": "МАЛЕВИЧ: ВЫБОР ЦЕНЫ БАНЕРА", "malevich_plenka_gloss": "МАЛЕВИЧ: ПЛЕНКА ГЛЯНЕЦ", "malevich_plenka_matte": "МАЛЕВИЧ: ПЛЕНКА МАТОВАЯ"}
         if mode == "client_material" and getattr(self, '_mat_tag', None) == 'privez':
             titles["client_material"] = "ЦЕНА ПЕЧАТИ (БАНЕР ПРИВЁЗ Я)"
+        if mode == "client_material" and getattr(self, '_mat_tag', None) == 'sam':
+            titles["client_material"] = "ЦЕНА (ПЕЧАТАЮ САМ)"
         pop = AppPopup(title=titles.get(mode, "ВЫБОР ЦЕНЫ (ПЛЕНКА)"), content=scroll, size_hint=(0.9, 0.85))
         btn_next = RoundedButton(text="ДАЛЕЕ >>>", bg_color=(0.2, 0.65, 0.42, 1), height=135, size_hint_y=None, bold=True, font_size='26sp')
 
@@ -5415,6 +5425,9 @@ class ClientsScreen(Screen):
         if getattr(self, '_mat_tag', None) == 'privez':
             descs["client_material"] = "БАНЕР ПРИВЁЗ Я"
             badges["client_material"] = "ПРИВ"
+        elif getattr(self, '_mat_tag', None) == 'sam':
+            descs["client_material"] = "ПЕЧАТАЮ САМ"
+            badges["client_material"] = "САМ"
         bgs = {"client_material": (0.45, 0.32, 0.12, 1), "banner_white": (0.05, 0.3, 0.65, 1), "banner_black": (0.15, 0.15, 0.15, 1), "malevich_banner": (0.1, 0.45, 0.85, 1), "plenka_gloss": (0.15, 0.6, 0.35, 1), "plenka_matte": (0.11, 0.48, 0.28, 1)}
         _is_creditor_client = app.clients[idx].get('is_creditor')
         _show_print_cost = via_malevich and not _is_creditor_client
@@ -5909,6 +5922,8 @@ class ClientsScreen(Screen):
             if badge is not None: hist_item['badge'] = badge
             if mode == 'client_material' and getattr(self, '_mat_tag', None) == 'privez':
                 hist_item['privez'] = True        # 4.46: мой банер, привёз отдельно — метры не списываются
+            if mode == 'client_material' and getattr(self, '_mat_tag', None) == 'sam':
+                hist_item['sam'] = True           # 4.48: печатаю сам — исполнителю ничего, метры не списываются
             _fid = getattr(self, '_calc_file_id', None)
             if via_malevich and _fid:
                 hist_item['file_id'] = _fid           # один файл печати — раскладка вместе

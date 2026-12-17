@@ -72,6 +72,21 @@ class OrderMenuTests(unittest.TestCase):
         self.assertEqual(self.top().title, 'ЦЕНА ПЕЧАТИ (МАТЕРИАЛ КЛИЕНТА)')
         self.assertIsNone(self.screen._mat_tag)
 
+    def test_sam_button_on_first_screen(self):
+        self.screen.show_client_choice_menu(self.sasha)
+        self.press('Печатаю сам')
+        self.assertEqual(self.top().title, 'ЦЕНА (ПЕЧАТАЮ САМ)')
+        self.assertEqual(self.screen._mat_tag, 'sam')
+        oleg_before = self.app.clients[self.oleg]['debt']
+        rolls_before = [r.get('remain') for r in self.app.rolls]
+        ok = self.screen._final_save(self.sasha, "1000 руб", Button(), mode='client_material', print_cost=0.0,
+                                     via_malevich=False, creditor_idx=None, order_desc='2x1 x1шт', price=500)
+        self.assertTrue(ok)
+        h = self.app.clients[self.sasha]['history'][-1]
+        self.assertTrue(h.get('sam'))
+        self.assertEqual(self.app.clients[self.oleg]['debt'], oleg_before)
+        self.assertEqual([r.get('remain') for r in self.app.rolls], rolls_before)
+
 
 if __name__ == '__main__':
     unittest.main()
