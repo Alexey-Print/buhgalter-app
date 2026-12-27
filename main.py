@@ -69,7 +69,7 @@ def format_num_simple(val):
     return money(val)
 
 
-APP_VERSION = "4.49"   # должна совпадать с version в buildozer.spec (проверяется тестом)
+APP_VERSION = "4.50"   # должна совпадать с version в buildozer.spec (проверяется тестом)
 
 
 def rub(val):
@@ -2502,47 +2502,86 @@ class ClientsScreen(Screen):
             r['left'] = left
         return start_t, start_bal, rows
 
+    def _orders_between(self, client, t1, t2):
+        """Заказы исполнителю между двумя моментами журнала (None — без границы), по дням и клиентам."""
+        import re
+
+        def _key(d):
+            d = str(d or '')
+            return f"20{d[6:8]}-{d[3:5]}-{d[0:2]} {d[9:14]}" if len(d) >= 14 else ''
+        rows = []
+        for h in list(client.get('archived_history') or []) + list(client.get('history') or []):
+            k = _key(h.get('date'))
+            if not h.get('source_oid') or (t1 and k <= t1[:16]) or (t2 and k > t2[:16]):
+                continue
+            desc = str(h.get('desc', ''))
+            m = re.search(r'\d', desc)
+            name = desc[:m.start()].strip() if m else desc
+            sz = parse_size(desc)
+            m2 = (sz[0] * sz[1] * sz[2]) if sz else 0.0
+            day = str(h.get('date', ''))[:8]
+            if rows and rows[-1]['day'] == day and rows[-1]['name'] == name:
+                rows[-1]['m2'] += m2
+                rows[-1]['sum'] += safe_float(h.get('sum'))
+            else:
+                rows.append({'day': day, 'name': name, 'm2': m2, 'sum': safe_float(h.get('sum'))})
+        return rows
+
     def settlement_totals(self, client):
-        """Общие суммы с последней оплаты (по журналу, всегда сходятся с текущим долгом):
-        was − paid = left; left + printed + bought + other = now. paid=None — оплат ещё не было."""
+        """Общие суммы от прошлой оплаты до сегодня (по журналу, всегда сходятся с текущим долгом):
+        start + before(напечатал, закупка, прочее) − paid + after(то же) = now.
+        Оплат не было — paid=None и всё в after. since — дата прошлой оплаты ('' — с начала записей)."""
         app = App.get_running_app()
         cid = client.get('cid')
         jr = [e for e in (getattr(app, 'journal', None) or []) if cid and e.get('cid') == cid
               and abs(safe_float(e.get('now')) - safe_float(e.get('was'))) > 0.004]
         now = round(safe_float(client.get('debt')), 2)
-        pays = ('оплата', 'правка долга', 'обнуление исполнителя')
-        last = next((i for i in range(len(jr) - 1, -1, -1) if jr[i].get('op') in pays), None)
-        _, start_bal, rows = self.settlement_cycle(client)
-        if last is None:
-            was = left = round(safe_float(jr[0].get('was')) if jr else start_bal, 2)
-            paid, day, kind, after = None, '', '', jr
-        else:
-            first = last
-            if jr[last].get('op') == 'оплата':        # несколько оплат подряд — одной суммой
-                while first and jr[first - 1].get('op') == 'оплата':
-                    first -= 1
-            was, left = round(safe_float(jr[first].get('was')), 2), round(safe_float(jr[last].get('now')), 2)
-            paid, kind, after = round(was - left, 2), jr[last].get('op'), jr[last + 1:]
-            t = str(jr[last].get('t', ''))
-            day = f"{t[8:10]}.{t[5:7]}.{t[2:4]}" if len(t) >= 10 else ''
-        printed = bought = 0.0
-        for e in after:
-            op, d = str(e.get('op') or ''), safe_float(e.get('now')) - safe_float(e.get('was'))
-            if op.startswith(('заказ', 'исправление заказа', 'удаление заказа', 'откат исправления')):
-                printed += d
-            elif op.startswith('закупка'):
-                bought += d
-        if not after:                                  # журнала заказов нет — по самим заказам
-            printed = now - left if abs(now - left - sum(r['sum'] for r in rows)) < 0.01 else 0.0
-        printed, bought = round(printed, 2), round(bought, 2)
-        m2 = round(sum(r['m2'] for r in rows), 2)
-        if abs(sum(r['sum'] for r in rows) - printed) > 0.01:
-            m2 = 0.0                                   # метры относятся не к тем же заказам — не показываем
-        return {'was': was, 'paid': paid, 'day': day, 'kind': kind, 'left': left, 'printed': printed, 'm2': m2,
-                'bought': bought, 'other': round(now - left - printed - bought, 2), 'now': now}
+        groups = []                                    # оплаты; несколько подряд — одной суммой
+        for i, e in enumerate(jr):
+            if e.get('op') not in ('оплата', 'правка долга', 'обнуление исполнителя'):
+                continue
+            if groups and groups[-1][1] == i - 1 and e.get('op') == 'оплата' == jr[i - 1].get('op'):
+                groups[-1][1] = i
+            else:
+                groups.append([i, i])
+
+        def seg(events, delta, t1, t2):                # что прибавилось за отрезок между оплатами
+            printed = bought = 0.0
+            for e in events:
+                op, d = str(e.get('op') or ''), safe_float(e.get('now')) - safe_float(e.get('was'))
+                if op.startswith(('заказ', 'исправление заказа', 'удаление заказа', 'откат исправления')):
+                    printed += d
+                elif op.startswith('закупка'):
+                    bought += d
+            rows = self._orders_between(client, t1, t2)
+            total = sum(r['sum'] for r in rows)
+            if not events and abs(delta - total) < 0.01:     # журнала нет — по самим заказам
+                printed = delta
+            printed, bought = round(printed, 2), round(bought, 2)
+            m2 = round(sum(r['m2'] for r in rows), 2) if abs(total - printed) < 0.01 else 0.0
+            return {'printed': printed, 'm2': m2, 'bought': bought,
+                    'other': round(delta - printed - bought, 2), 'rows': rows}
+
+        def day_of(e):
+            t = str(e.get('t', ''))
+            return f"{t[8:10]}.{t[5:7]}.{t[2:4]}" if len(t) >= 10 else ''
+        if not groups:
+            start = round(safe_float(jr[0].get('was')), 2) if jr else self.settlement_cycle(client)[1]
+            return {'since': '', 'start': start, 'before': None, 'paid': None, 'day': '', 'kind': '',
+                    'left': start, 'after': seg(jr, round(now - start, 2), None, None), 'now': now}
+        first, last = groups[-1]
+        prev = groups[-2][1] if len(groups) > 1 else None
+        begin = 0 if prev is None else prev + 1
+        start = round(safe_float(jr[prev].get('now') if prev is not None else jr[0].get('was')), 2)
+        was, left = round(safe_float(jr[first].get('was')), 2), round(safe_float(jr[last].get('now')), 2)
+        t_prev = str(jr[prev].get('t', '')) if prev is not None else None
+        return {'since': day_of(jr[prev]) if prev is not None else '', 'start': start,
+                'before': seg(jr[begin:first], round(was - start, 2), t_prev, str(jr[first].get('t', ''))),
+                'paid': round(was - left, 2), 'day': day_of(jr[last]), 'kind': jr[last].get('op'), 'left': left,
+                'after': seg(jr[last + 1:], round(now - left, 2), str(jr[last].get('t', '')), None), 'now': now}
 
     def _settlement_panel(self, client):
-        """Панель «был должен → отдал → осталось → напечатали → стало»."""
+        """Панель «от прошлой оплаты до сегодня»: было → напечатал → отдал → (напечатал после) → итог."""
         t = self.settlement_totals(client)
 
         def bal(v, debt, pre, zero):                   # (подпись, сумма, цвет): долг или предоплата
@@ -2554,33 +2593,52 @@ class ClientsScreen(Screen):
 
         def sgn(v):
             return f"{'+' if v >= 0 else '−'}{rub(abs(v))} р"
-        lines = [bal(t['was'], 'Был должен', 'Была моя предоплата', 'Был должен')]
+
+        def added(g, word):
+            out = []
+            if abs(g['printed']) > 0.004:
+                m2 = f"  [color=#5FD3FF]{format_num_simple(g['m2'])} м²[/color]" if g['m2'] > 0 else ''
+                out.append((word + m2, ('−' if g['printed'] < 0 else '') + f"{rub(abs(g['printed']))} р", '#FFB74D'))
+            if abs(g['bought']) > 0.004:
+                out.append(('Закупка рулона', sgn(g['bought']), '#FFB74D'))
+            if abs(g['other']) > 0.004:
+                out.append(('Зачёт и прочее', sgn(g['other']), '#FFB74D'))
+            return out
+        lines = [bal(t['start'], 'Я был должен', 'Была предоплата', 'Был в расчёте')]
+        if t['before']:
+            lines += added(t['before'], 'Он напечатал')
         if t['paid'] is not None:
             if t['kind'] == 'оплата':
-                lines.append((f"Отдал {t['day']}", f"{rub(abs(t['paid']))} р", '#FFFFFF'))
+                lines.append((f"Я отдал {t['day'][:5]}", f"{rub(abs(t['paid']))} р", '#FFFFFF'))
             else:
-                word = 'Обнулил' if t['kind'] == 'обнуление исполнителя' else 'Исправил вручную'
-                lines.append((f"{word} {t['day']}", sgn(-t['paid']), '#FFFFFF'))
-            lines.append(bal(t['left'], 'Остался должен', 'Осталась предоплата', 'Осталось'))
-        m2 = f"  [color=#5FD3FF]{format_num_simple(t['m2'])} м²[/color]" if t['m2'] > 0 else ''
-        lines.append((f"Напечатали мне{m2}", sgn(t['printed']), '#FFB74D'))
-        if abs(t['bought']) > 0.004:
-            lines.append(('Закупка рулона', sgn(t['bought']), '#FFB74D'))
-        if abs(t['other']) > 0.004:
-            lines.append(('Зачёт и прочее', sgn(t['other']), '#FFB74D'))
-        final = bal(t['now'], 'СТАЛО: Я ДОЛЖЕН', 'СТАЛО: МОЯ ПРЕДОПЛАТА', 'СТАЛО: В РАСЧЁТЕ')
-        box = []
-        for i, (cap, val, col) in enumerate(lines + [final]):
-            big = i == len(lines)
-            row = BoxLayout(size_hint_y=None, height=_sp(27 if big else 22))
-            for text, hal, sx in ((f"[b]{cap}[/b]" if big else cap, 'left', 0.66),
-                                  (f"[b][color={col}]{val}[/color][/b]", 'right', 0.34)):
-                lb = Label(text=text, markup=True, font_size='17sp' if big else '15sp', color=GR_TEXT,
-                           halign=hal, valign='middle', size_hint_x=sx)
-                lb.bind(size=lambda s_, v: setattr(s_, 'text_size', v))
-                row.add_widget(lb)
+                word = 'Обнулил' if t['kind'] == 'обнуление исполнителя' else 'Исправил сам'
+                lines.append((f"{word} {t['day'][:5]}", sgn(-t['paid']), '#FFFFFF'))
+        lines += added(t['after'], 'Потом напечатал' if t['paid'] is not None else 'Он напечатал')
+        lines.append(bal(t['now'], 'ИТОГ: Я ДОЛЖЕН', 'ИТОГ: ПРЕДОПЛАТА', 'ИТОГ: В РАСЧЁТЕ'))
+
+        def cell(text, size, side, share):             # одна строка: не переносится, при нехватке места мельче
+            hold = AnchorLayout(anchor_x=side, anchor_y='center', size_hint_x=share)
+            lb = Label(text=text, markup=True, font_size=_sp(size), color=GR_TEXT, size_hint=(None, None))
+
+            def fit(*a):
+                lb.size = lb.texture_size
+                if hold.width > _sp(40) and lb.texture_size[0] > hold.width and lb.font_size > _sp(9):
+                    lb.font_size = max(_sp(9), lb.font_size * hold.width / lb.texture_size[0] * 0.98)
+            lb.bind(texture_size=fit)
+            hold.bind(width=fit)
+            hold.add_widget(lb)
+            return hold
+        head = f"с прошлой оплаты {t['since']} по сегодня" if t['since'] else "с начала записей по сегодня"
+        box = [self._gr_auto_label(head, font='12sp', color=(0.62, 0.67, 0.74, 1), halign='left')]
+        for i, (cap, val, col) in enumerate(lines):
+            big = i == len(lines) - 1
+            row = BoxLayout(size_hint_y=None, height=_sp(25 if big else 21))
+            row.add_widget(cell(f"[b]{cap}[/b]" if big else cap, 17 if big else 15, 'left', 0.66))
+            row.add_widget(cell(f"[b][color={col}]{val}[/color][/b]", 17 if big else 15, 'right', 0.34))
             box.append(row)
-        return self._gr_panel(box, pad=8)
+        panel = self._gr_panel(box, pad=7)
+        panel.spacing = _sp(1)
+        return panel
 
     def show_settlement(self, client):
         app = App.get_running_app()
@@ -2615,10 +2673,17 @@ class ClientsScreen(Screen):
             _op = next((str(e.get('op') or '') for e in reversed(app.journal or [])
                         if e.get('cid') == client.get('cid') and str(e.get('t', '')) == t), 'оплата')
             _what = {'правка долга': 'исправлено вручную'}.get(_op, escape_markup(_op))
-            head = f"[b]{d} {_what}[/b] — отсюда начался расчёт\n[size=16sp]было: {_bal(start_bal)}[/size]"
+            head = f"[b]{d} {_what}[/b]\n[size=16sp]после неё: {_bal(start_bal)}[/size]"
         else:
             head = f"[b]Начало[/b] (оплат ещё не было)\n[size=16sp]было: {_bal(start_bal)}[/size]"
         grid.add_widget(self._gr_panel([self._gr_auto_label(head, font='17sp', color=GR_TEXT, halign='left')], pad=6))
+        _tot = self.settlement_totals(client)          # заказы, которые закрыла эта оплата (они есть в общих суммах)
+        if _tot['before'] and _tot['before']['rows']:
+            for r in reversed(_tot['before']['rows']):
+                txt = (f"[color=#AAB4C8]{r['day']}[/color]  [b]{escape_markup(r['name'])}[/b]  "
+                       f"[color=#5FD3FF]{format_num_simple(round(r['m2'], 2))} м²[/color]  "
+                       f"[b][color=#FFB74D]{rub(r['sum'])} р[/color][/b]\n[size=16sp][color=#AAB4C8]до этой оплаты[/color][/size]")
+                grid.add_widget(self._gr_panel([self._gr_auto_label(txt, font='17sp', color=GR_TEXT, halign='left')], pad=6))
         b_all = RoundedButton(text="ВСЕ ОПЛАТЫ И ПРАВКИ", bg_color=(0.12, 0.45, 0.42, 1), bold=True,
                               font_size='16sp', radius=GR_RADIUS, size_hint_y=None, height=_sp(46))
         b_all.bind(on_release=lambda x: self.show_debt_moves(client))

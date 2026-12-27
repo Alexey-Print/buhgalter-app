@@ -13,33 +13,42 @@ class SettlementTotalsTests(unittest.TestCase):
         self.app.journal = [dict(zip(('t', 'op', 'was', 'now'), e), cid='OL') for e in journal]
         return c
 
-    def check(self, c, **want):
+    def check(self, c, before=None, after=None, **want):
         t = self.screen.settlement_totals(c)
         self.assertEqual({k: t[k] for k in want}, want)
-        self.assertAlmostEqual(t['left'] + t['printed'] + t['bought'] + t['other'], t['now'])
+        total = t['start'] - (t['paid'] or 0)
+        for name, w in (('before', before), ('after', after)):
+            g = t[name]
+            if g:
+                total += g['printed'] + g['bought'] + g['other']
+                self.assertEqual({k: g[k] for k in (w or {})}, w or {})
+        self.assertAlmostEqual(total, t['now'])
 
     H = {'source_oid': 'a', 'date': '26.12.26 12:00', 'desc': 'Саша 3x6 x1шт', 'sum': '990', 'price': '55'}
 
-    def test_payment_then_order(self):
-        c = self.card('-110', [('2026-12-24 10:00:00', 'оплата', '900', '-100'),
-                               ('2026-12-24 10:05:00', 'оплата', '-100', '-1 100'),
-                               ('2026-12-26 12:00:03', 'заказ: 3x6', '-1 100', '-110')], [self.H])
-        self.check(c, was=900.0, paid=2000.0, left=-1100.0, printed=990.0, m2=18.0, other=0.0, now=-110.0)
+    def test_order_then_payment(self):               # случай Алексея 27.12: −100 → +990 → отдал 1000 → −110
+        c = self.card('-110', [('2026-12-20 10:00:00', 'оплата', '900', '-100'),
+                               ('2026-12-26 12:00:03', 'заказ: 3x6', '-100', '890'),
+                               ('2026-12-26 13:00:00', 'оплата', '890', '390'),
+                               ('2026-12-26 13:05:00', 'оплата', '390', '-110')], [self.H])
+        self.check(c, since='20.12.26', start=-100.0, paid=1000.0, day='26.12.26', now=-110.0,
+                   before={'printed': 990.0, 'm2': 18.0, 'other': 0.0}, after={'printed': 0.0, 'other': 0.0})
         self.screen.show_history_popup(len(self.app.clients) - 1)
         self.screen.show_settlement(c)
 
-    def test_deleted_order_and_purchase(self):
+    def test_deleted_order_and_purchase_after(self):
         c = self.card('1 890', [('2026-12-24 10:00:00', 'оплата', '500', '0'),
                                 ('2026-12-25 10:00:00', 'заказ: 1x1', '0', '55'),
                                 ('2026-12-26 12:00:03', 'заказ: 3x6', '55', '1 045'),
                                 ('2026-12-26 13:00:00', 'удаление заказа: 1x1', '1 045', '990'),
                                 ('2026-12-26 14:00:00', 'закупка банера: заплатил ОЛЕГ', '990', '1 890')], [self.H])
-        self.check(c, was=500.0, paid=500.0, printed=990.0, bought=900.0, other=0.0)
+        self.check(c, since='', start=500.0, paid=500.0,
+                   after={'printed': 990.0, 'm2': 18.0, 'bought': 900.0, 'other': 0.0})
 
     def test_no_payments_and_netting(self):
         c = self.card('700', [('2026-12-26 12:00:03', 'заказ: 3x6', '0', '990'),
                               ('2026-12-26 13:00:00', 'взаимозачёт', '990', '700')])
-        self.check(c, was=0.0, paid=None, printed=990.0, other=-290.0)
+        self.check(c, start=0.0, paid=None, before=None, after={'printed': 990.0, 'other': -290.0})
 
     def test_printer_window(self):
         i = len(self.app.clients) - 1
