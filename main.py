@@ -69,7 +69,7 @@ def format_num_simple(val):
     return money(val)
 
 
-APP_VERSION = "4.51"   # должна совпадать с version в buildozer.spec (проверяется тестом)
+APP_VERSION = "4.52"   # должна совпадать с version в buildozer.spec (проверяется тестом)
 
 
 def rub(val):
@@ -3293,6 +3293,7 @@ class ClientsScreen(Screen):
         sum_box.bind(minimum_height=sum_box.setter('height'))
         if client.get('is_creditor'):
             popup_content.add_widget(sum_box)
+            popup_content.add_widget(Widget(size_hint_y=None, height=8))   # чтобы календарь не касался панели
 
         # ── ПАНЕЛЬ ФИЛЬТРА: дата | сумма/метры за день | ранее ──
         top_bar = BoxLayout(orientation='horizontal', size_hint_y=None, height=110, spacing=10)
@@ -3337,10 +3338,30 @@ class ClientsScreen(Screen):
                 Line(rounded_rectangle=(w.x + 2, w.y + 2, w.width - 4, w.height - 4, 20), width=2.6)
         list_frame.bind(pos=_draw_list_frame, size=_draw_list_frame)
         list_frame.add_widget(scroll)
-        # комментарий к заказу дня — внизу рамки, всегда на виду
-        note_box = BoxLayout(orientation='vertical', size_hint_y=None, height=0)
-        list_frame.add_widget(note_box)
         popup_content.add_widget(list_frame)
+        # комментарий к заказу дня — отдельным полем под заказами, всегда на виду
+        note_box = BoxLayout(orientation='vertical', size_hint_y=None, height=0)
+        popup_content.add_widget(note_box)
+        free_space = Widget()                         # свободное место — между комментарием и кнопками
+        popup_content.add_widget(free_space)
+
+        # рамка заказов — ровно по числу заказов; заказов за день нет — рамки нет; много — прокрутка внутри
+        list_frame.size_hint_y = None
+        list_frame.height = 0
+
+        def _fit_list(*a):
+            if not list_layout.children:
+                list_frame.height, list_frame.opacity = 0, 0
+                return
+            others = sum(w.height for w in popup_content.children if w not in (list_frame, free_space))
+            gaps = popup_content.spacing * (len(popup_content.children) - 1) + 24
+            room = popup_content.height - others - gaps
+            list_frame.opacity = 1
+            list_frame.height = max(_sp(60), min(list_layout.minimum_height + 24, room))
+        _fit_later = Clock.create_trigger(_fit_list, -1)
+        list_layout.bind(minimum_height=_fit_later, children=_fit_later)
+        popup_content.bind(height=_fit_later, minimum_height=_fit_later)
+        note_box.bind(height=_fit_later)
 
         popup_content.add_widget(Widget(size_hint_y=None, height=10))
 
@@ -3523,11 +3544,7 @@ class ClientsScreen(Screen):
             if not filtered_items and _net_day:
                 list_layout.add_widget(_nrow)
             elif not filtered_items:
-                empty = Label(text=f"[color=#5A6472]Нет записей за {date_str}[/color]",
-                              markup=True, font_size='17sp', size_hint_y=None, height=140,
-                              halign='center', valign='middle')
-                empty.bind(size=lambda s, v: setattr(s, 'text_size', v))
-                list_layout.add_widget(empty)
+                pass                                   # пустое поле не показываем: дата и 0 ₽ видны выше
             else:
                 row_counter = 1
                 for orig_idx, item in filtered_items:
@@ -3605,7 +3622,7 @@ class ClientsScreen(Screen):
             if filtered_items and _net_day:
                 list_layout.add_widget(_nrow)
 
-            # комментарий к заказу этого дня — внизу рамки
+            # комментарий к заказу этого дня — своё поле под заказами
             note_box.clear_widgets()
             _note = str((client.get('notes') or {}).get(date_str) or '').strip()
             if _note:
@@ -3613,10 +3630,9 @@ class ClientsScreen(Screen):
                 note_row = TapTextRow(text=_nt, font_size='15sp', min_h=76,
                                       fill=(0.24, 0.2, 0.06, 1), edge=(1, 0.84, 0.31, 1))
             else:
-                # комментариев мало — маленькая кнопка справа, поле открывается по нажатию
-                note_row = RoundedButton(text="+ комментарий", bg_color=(0.16, 0.14, 0.06, 1), color=(1, 0.84, 0.31, 1),
-                                         font_size='12sp', radius=12, size_hint=(None, None),
-                                         width=_sp(112), height=_sp(26), pos_hint={'right': 1})
+                note_row = TapTextRow(text="[color=#FFD54F][b]+ комментарий к заказу[/b][/color]", font_size='15sp',
+                                      min_h=76, fill=(0.16, 0.14, 0.06, 1), edge=(1, 0.84, 0.31, 0.7))
+                note_row.halign = 'center'
             note_row.bind(on_release=lambda x, d=date_str: self.show_day_note_editor(
                 client, d, lambda: refresh_history_view(d)))
             note_row.bind(height=lambda w, h: setattr(note_box, 'height', h))

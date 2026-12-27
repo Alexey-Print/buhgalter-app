@@ -89,6 +89,13 @@ class SettlementTotalsTests(unittest.TestCase):
         self.assertNotIn('СТАРЫЕ', texts)
         self.assertEqual(len(self.app.journal), n)
 
+    def test_no_empty_orders_frame(self):
+        c = self.card('0', [], [])
+        self.screen.show_history_popup(len(self.app.clients) - 1)
+        texts = [str(getattr(w, 'text', '')) for w in self.popup('ИСТОРИЯ ЗАКАЗОВ').walk()]
+        self.assertFalse(any('Нет записей' in x for x in texts))
+        self.assertTrue(any('+ комментарий к заказу' in x for x in texts))
+
     def test_printer_window(self):
         i = len(self.app.clients) - 1
         self.screen.show_creditor_edit_popup(i)
