@@ -3239,7 +3239,7 @@ class ClientsScreen(Screen):
         client = app.clients[idx]
         history = client.get('history') or []
 
-        popup_content = BoxLayout(orientation='vertical', spacing=12, padding=[12, 12, 12, 12])
+        popup_content = BoxLayout(orientation='vertical', spacing=_sp(9), padding=[12, 12, 12, 12])
 
         # ── ШАПКА: слева имя + «ДОЛГ», справа сумма общего долга ──
         header_card = BoxLayout(orientation='horizontal', size_hint_y=None, height=196, padding=[26, 16, 26, 16], spacing=10)
@@ -3293,7 +3293,6 @@ class ClientsScreen(Screen):
         sum_box.bind(minimum_height=sum_box.setter('height'))
         if client.get('is_creditor'):
             popup_content.add_widget(sum_box)
-            popup_content.add_widget(Widget(size_hint_y=None, height=8))   # чтобы календарь не касался панели
 
         # ── ПАНЕЛЬ ФИЛЬТРА: дата | сумма/метры за день | ранее ──
         top_bar = BoxLayout(orientation='horizontal', size_hint_y=None, height=110, spacing=10)
@@ -3322,9 +3321,17 @@ class ClientsScreen(Screen):
         top_bar.add_widget(filter_btn)
         top_bar.add_widget(mid_box)
         top_bar.add_widget(btn_earlier)
-        popup_content.add_widget(top_bar)
+        # дата / сумма за день / РАНЕЕ — свой блок в тонкой рамке; сверху запас под кольца календаря
+        date_block = BoxLayout(orientation='vertical', size_hint_y=None, height=110 + 24 + 12, padding=[12, 24, 12, 12])
 
-        popup_content.add_widget(Widget(size_hint_y=None, height=25))
+        def _draw_date_block(w, *a):
+            w.canvas.before.clear()
+            with w.canvas.before:
+                Color(*GR_BORDER)
+                Line(rounded_rectangle=(w.x + 1, w.y + 1, w.width - 2, w.height - 2, 18), width=1.3)
+        date_block.bind(pos=_draw_date_block, size=_draw_date_block)
+        date_block.add_widget(top_bar)
+        popup_content.add_widget(date_block)
 
         scroll = ScrollView(bar_width=5, bar_color=(0.4, 0.45, 0.55, 0.5), bar_inactive_color=(0.4, 0.45, 0.55, 0.15))
         list_layout = GridLayout(cols=1, spacing=10, size_hint_y=None, padding=[2, 12, 2, 0])
@@ -3338,7 +3345,6 @@ class ClientsScreen(Screen):
                 Line(rounded_rectangle=(w.x + 2, w.y + 2, w.width - 4, w.height - 4, 20), width=2.6)
         list_frame.bind(pos=_draw_list_frame, size=_draw_list_frame)
         list_frame.add_widget(scroll)
-        popup_content.add_widget(list_frame)
         # комментарий к заказу дня — отдельным полем под заказами, всегда на виду
         note_box = BoxLayout(orientation='vertical', size_hint_y=None, height=0)
         popup_content.add_widget(note_box)
@@ -3351,12 +3357,14 @@ class ClientsScreen(Screen):
 
         def _fit_list(*a):
             if not list_layout.children:
-                list_frame.height, list_frame.opacity = 0, 0
+                if list_frame.parent:
+                    popup_content.remove_widget(list_frame)
                 return
+            if not list_frame.parent:                  # сразу над комментарием
+                popup_content.add_widget(list_frame, index=popup_content.children.index(note_box) + 1)
             others = sum(w.height for w in popup_content.children if w not in (list_frame, free_space))
             gaps = popup_content.spacing * (len(popup_content.children) - 1) + 24
             room = popup_content.height - others - gaps
-            list_frame.opacity = 1
             list_frame.height = max(_sp(60), min(list_layout.minimum_height + 24, room))
         _fit_later = Clock.create_trigger(_fit_list, -1)
         list_layout.bind(minimum_height=_fit_later, children=_fit_later)
