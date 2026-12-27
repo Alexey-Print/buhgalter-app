@@ -96,6 +96,20 @@ class SettlementTotalsTests(unittest.TestCase):
         self.assertFalse(any('Нет записей' in x for x in texts))
         self.assertTrue(any('+ комментарий к заказу' in x for x in texts))
 
+    def test_fix_after_payment_same_card(self):      # 18.12: отдал 17 000, тут же поправил на +80
+        c = self.card('-100', [('2026-12-17 10:00:00', 'заказ: 3x6', '0', '16 820'),
+                               ('2026-12-18 10:00:00', 'оплата', '16 820', '-180'),
+                               ('2026-12-18 10:05:00', 'правка долга', '-180', '-100')])
+        ps = self.screen.settlement_periods(c)
+        self.assertEqual([(p['start'], p['end'], p['open']) for p in ps], [(0.0, -100.0, False), (-100.0, -100.0, True)])
+        self.assertEqual([l[1] for l in ps[0]['lines']][-2:], ['Я отдал', 'Исправил сам'])
+
+    def test_details_button_opens_history(self):
+        self.card('0', [('2026-12-26 13:00:00', 'оплата', '890', '0')])
+        self.screen.show_history_popup(len(self.app.clients) - 1)
+        self.press(self.popup('ИСТОРИЯ ЗАКАЗОВ'), 'ПОДРОБНО >')
+        self.popup('РАСЧЁТЫ: ОЛЕГ')
+
     def test_printer_window(self):
         i = len(self.app.clients) - 1
         self.screen.show_creditor_edit_popup(i)

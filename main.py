@@ -69,7 +69,7 @@ def format_num_simple(val):
     return money(val)
 
 
-APP_VERSION = "4.52"   # должна совпадать с version в buildozer.spec (проверяется тестом)
+APP_VERSION = "4.53"   # должна совпадать с version в buildozer.spec (проверяется тестом)
 
 
 def rub(val):
@@ -2594,7 +2594,7 @@ class ClientsScreen(Screen):
         hold.add_widget(lb)
         return hold
 
-    def _settlement_panel(self, client):
+    def _settlement_panel(self, client, on_open=None):
         """Панель «от прошлой оплаты до сегодня»: было → напечатал → отдал → (напечатал после) → итог."""
         t = self.settlement_totals(client)
 
@@ -2630,8 +2630,15 @@ class ClientsScreen(Screen):
         lines += added(t['after'], 'Потом напечатал' if t['paid'] is not None else 'Он напечатал')
         lines.append(bal(t['now'], 'ИТОГ: Я ДОЛЖЕН', 'ИТОГ: ПРЕДОПЛАТА', 'ИТОГ: В РАСЧЁТЕ'))
 
-        head = f"с прошлой оплаты {t['since']} по сегодня" if t['since'] else "с начала записей по сегодня"
-        box = [self._gr_auto_label(head, font='12sp', color=(0.62, 0.67, 0.74, 1), halign='left')]
+        head = f"с {t['since']} по сегодня" if t['since'] else "с начала по сегодня"
+        top = BoxLayout(size_hint_y=None, height=_sp(28), spacing=_sp(6))
+        top.add_widget(self._fit_cell(f"[color=#9EABBD]{head}[/color]", 13, 'left', 1))
+        if on_open:                                    # видно, что можно открыть полную историю расчётов
+            b_open = RoundedButton(text="ПОДРОБНО >", bg_color=GR_ACCENT, bold=True, font_size='12sp', radius=GR_RADIUS,
+                                   size_hint=(None, None), width=_sp(104), height=_sp(28))
+            b_open.bind(on_release=lambda x: on_open())
+            top.add_widget(b_open)
+        box = [top]
         for i, (cap, val, col) in enumerate(lines):
             big = i == len(lines) - 1
             row = BoxLayout(size_hint_y=None, height=_sp(25 if big else 21))
@@ -2640,6 +2647,13 @@ class ClientsScreen(Screen):
             box.append(row)
         panel = self._gr_panel(box, pad=7)
         panel.spacing = _sp(1)
+
+        def _edge(w, *a):                              # заметная рамка вокруг общих сумм
+            w.canvas.after.clear()
+            with w.canvas.after:
+                Color(0.2, 0.75, 0.84, 1)
+                Line(rounded_rectangle=(w.x + 1, w.y + 1, w.width - 2, w.height - 2, GR_RADIUS), width=1.6)
+        panel.bind(pos=_edge, size=_edge)
         return panel
 
     def settlement_periods(self, client):
@@ -2659,10 +2673,10 @@ class ClientsScreen(Screen):
         def is_order(op):
             return op.startswith(('заказ', 'исправление заказа', 'удаление заказа', 'откат исправления'))
         pays = ('оплата', 'правка долга', 'обнуление исполнителя')
-        parts, cur = [], []                            # [(события, оплаты)...]; оплаты подряд — в одном периоде
+        parts, cur = [], []                            # [(события, оплаты)...]; оплаты и правки подряд — в одном периоде
         for i, e in enumerate(jr):
             if e.get('op') in pays:
-                if parts and not cur and e.get('op') == 'оплата' == parts[-1][1][-1].get('op'):
+                if parts and not cur:                  # оплаты и правки подряд, без заказов между ними
                     parts[-1][1].append(e)
                 else:
                     parts.append((cur, [e]))
@@ -3496,7 +3510,7 @@ class ClientsScreen(Screen):
             lbl_total.text = f"[b][color=#FFD54F]{rub(grand_total)} \u20bd[/color][/b]"
             if client.get('is_creditor'):
                 sum_box.clear_widgets()
-                _panel = self._settlement_panel(client)
+                _panel = self._settlement_panel(client, on_open=lambda: self.show_settlement(client))
                 _tap = ClickBox(orientation='vertical', size_hint_y=None, height=_panel.height)
                 _panel.bind(height=_tap.setter('height'))
                 _tap.add_widget(_panel)
