@@ -69,7 +69,7 @@ def format_num_simple(val):
     return money(val)
 
 
-APP_VERSION = "4.48"   # должна совпадать с version в buildozer.spec (проверяется тестом)
+APP_VERSION = "4.49"   # должна совпадать с version в buildozer.spec (проверяется тестом)
 
 
 def rub(val):
@@ -2472,7 +2472,7 @@ class ClientsScreen(Screen):
         start_t, start_bal = None, None
         for e in jr:                                   # последняя оплата / ручная правка — начало расчёта
             op = str(e.get('op') or '')
-            if not op.startswith('заказ') and not op.startswith('исправление заказа') and op != 'откат исправления заказа':
+            if not op.startswith(('заказ', 'исправление заказа', 'удаление заказа')) and op != 'откат исправления заказа':
                 start_t, start_bal = str(e.get('t', '')), safe_float(e.get('now'))
 
         def _key(d):                                   # 'дд.мм.гг чч:мм' → сравнимый вид как в журнале
@@ -2502,6 +2502,86 @@ class ClientsScreen(Screen):
             r['left'] = left
         return start_t, start_bal, rows
 
+    def settlement_totals(self, client):
+        """Общие суммы с последней оплаты (по журналу, всегда сходятся с текущим долгом):
+        was − paid = left; left + printed + bought + other = now. paid=None — оплат ещё не было."""
+        app = App.get_running_app()
+        cid = client.get('cid')
+        jr = [e for e in (getattr(app, 'journal', None) or []) if cid and e.get('cid') == cid
+              and abs(safe_float(e.get('now')) - safe_float(e.get('was'))) > 0.004]
+        now = round(safe_float(client.get('debt')), 2)
+        pays = ('оплата', 'правка долга', 'обнуление исполнителя')
+        last = next((i for i in range(len(jr) - 1, -1, -1) if jr[i].get('op') in pays), None)
+        _, start_bal, rows = self.settlement_cycle(client)
+        if last is None:
+            was = left = round(safe_float(jr[0].get('was')) if jr else start_bal, 2)
+            paid, day, kind, after = None, '', '', jr
+        else:
+            first = last
+            if jr[last].get('op') == 'оплата':        # несколько оплат подряд — одной суммой
+                while first and jr[first - 1].get('op') == 'оплата':
+                    first -= 1
+            was, left = round(safe_float(jr[first].get('was')), 2), round(safe_float(jr[last].get('now')), 2)
+            paid, kind, after = round(was - left, 2), jr[last].get('op'), jr[last + 1:]
+            t = str(jr[last].get('t', ''))
+            day = f"{t[8:10]}.{t[5:7]}.{t[2:4]}" if len(t) >= 10 else ''
+        printed = bought = 0.0
+        for e in after:
+            op, d = str(e.get('op') or ''), safe_float(e.get('now')) - safe_float(e.get('was'))
+            if op.startswith(('заказ', 'исправление заказа', 'удаление заказа', 'откат исправления')):
+                printed += d
+            elif op.startswith('закупка'):
+                bought += d
+        if not after:                                  # журнала заказов нет — по самим заказам
+            printed = now - left if abs(now - left - sum(r['sum'] for r in rows)) < 0.01 else 0.0
+        printed, bought = round(printed, 2), round(bought, 2)
+        m2 = round(sum(r['m2'] for r in rows), 2)
+        if abs(sum(r['sum'] for r in rows) - printed) > 0.01:
+            m2 = 0.0                                   # метры относятся не к тем же заказам — не показываем
+        return {'was': was, 'paid': paid, 'day': day, 'kind': kind, 'left': left, 'printed': printed, 'm2': m2,
+                'bought': bought, 'other': round(now - left - printed - bought, 2), 'now': now}
+
+    def _settlement_panel(self, client):
+        """Панель «был должен → отдал → осталось → напечатали → стало»."""
+        t = self.settlement_totals(client)
+
+        def bal(v, debt, pre, zero):                   # (подпись, сумма, цвет): долг или предоплата
+            if v > 0.004:
+                return debt, f"{rub(v)} р", '#FF8A80'
+            if v < -0.004:
+                return pre, f"{rub(abs(v))} р", '#8FE6B0'
+            return zero, "0 р", '#AAB4C8'
+
+        def sgn(v):
+            return f"{'+' if v >= 0 else '−'}{rub(abs(v))} р"
+        lines = [bal(t['was'], 'Был должен', 'Была моя предоплата', 'Был должен')]
+        if t['paid'] is not None:
+            if t['kind'] == 'оплата':
+                lines.append((f"Отдал {t['day']}", f"{rub(abs(t['paid']))} р", '#FFFFFF'))
+            else:
+                word = 'Обнулил' if t['kind'] == 'обнуление исполнителя' else 'Исправил вручную'
+                lines.append((f"{word} {t['day']}", sgn(-t['paid']), '#FFFFFF'))
+            lines.append(bal(t['left'], 'Остался должен', 'Осталась предоплата', 'Осталось'))
+        m2 = f"  [color=#5FD3FF]{format_num_simple(t['m2'])} м²[/color]" if t['m2'] > 0 else ''
+        lines.append((f"Напечатали мне{m2}", sgn(t['printed']), '#FFB74D'))
+        if abs(t['bought']) > 0.004:
+            lines.append(('Закупка рулона', sgn(t['bought']), '#FFB74D'))
+        if abs(t['other']) > 0.004:
+            lines.append(('Зачёт и прочее', sgn(t['other']), '#FFB74D'))
+        final = bal(t['now'], 'СТАЛО: Я ДОЛЖЕН', 'СТАЛО: МОЯ ПРЕДОПЛАТА', 'СТАЛО: В РАСЧЁТЕ')
+        box = []
+        for i, (cap, val, col) in enumerate(lines + [final]):
+            big = i == len(lines)
+            row = BoxLayout(size_hint_y=None, height=_sp(27 if big else 22))
+            for text, hal, sx in ((f"[b]{cap}[/b]" if big else cap, 'left', 0.66),
+                                  (f"[b][color={col}]{val}[/color][/b]", 'right', 0.34)):
+                lb = Label(text=text, markup=True, font_size='17sp' if big else '15sp', color=GR_TEXT,
+                           halign=hal, valign='middle', size_hint_x=sx)
+                lb.bind(size=lambda s_, v: setattr(s_, 'text_size', v))
+                row.add_widget(lb)
+            box.append(row)
+        return self._gr_panel(box, pad=8)
+
     def show_settlement(self, client):
         app = App.get_running_app()
         if not app:
@@ -2518,8 +2598,7 @@ class ClientsScreen(Screen):
             if v > 0.004:
                 return f"[color=#FF8A80]я должен {rub(v)} р[/color]"
             return "[color=#AAB4C8]в расчёте, 0[/color]"
-        now = safe_float(client.get('debt'))
-        content.add_widget(self._gr_panel([self._gr_auto_label(f"[b]Сейчас: {_bal(now)}[/b]", font="18sp")], pad=8))
+        content.add_widget(self._settlement_panel(client))
         scroll = ScrollView()
         grid = GridLayout(cols=1, spacing=_sp(6), size_hint_y=None, padding=[2, 4, 2, 8])
         grid.bind(minimum_height=grid.setter('height'))
@@ -2533,7 +2612,10 @@ class ClientsScreen(Screen):
         if start_t:
             t = start_t
             d = f"{t[8:10]}.{t[5:7]}.{t[2:4]}"
-            head = f"[b]{d} оплата[/b] — с неё начался расчёт\n[size=16sp]было: {_bal(start_bal)}[/size]"
+            _op = next((str(e.get('op') or '') for e in reversed(app.journal or [])
+                        if e.get('cid') == client.get('cid') and str(e.get('t', '')) == t), 'оплата')
+            _what = {'правка долга': 'исправлено вручную'}.get(_op, escape_markup(_op))
+            head = f"[b]{d} {_what}[/b] — отсюда начался расчёт\n[size=16sp]было: {_bal(start_bal)}[/size]"
         else:
             head = f"[b]Начало[/b] (оплат ещё не было)\n[size=16sp]было: {_bal(start_bal)}[/size]"
         grid.add_widget(self._gr_panel([self._gr_auto_label(head, font='17sp', color=GR_TEXT, halign='left')], pad=6))
@@ -3058,6 +3140,12 @@ class ClientsScreen(Screen):
         header_card.add_widget(lbl_total)
         popup_content.add_widget(header_card)
 
+        # исполнителю — общие суммы: был должен / отдал / осталось / напечатали / стало
+        sum_box = BoxLayout(orientation='vertical', size_hint_y=None, height=0)
+        sum_box.bind(minimum_height=sum_box.setter('height'))
+        if client.get('is_creditor'):
+            popup_content.add_widget(sum_box)
+
         # ── ПАНЕЛЬ ФИЛЬТРА: дата | сумма/метры за день | ранее ──
         top_bar = BoxLayout(orientation='horizontal', size_hint_y=None, height=110, spacing=10)
         current_date_str = datetime.now().strftime("%d.%m.%y")
@@ -3229,6 +3317,9 @@ class ClientsScreen(Screen):
             day_total = sum(safe_float(item.get('sum', '0')) for _, item in filtered_items)
             grand_total = safe_float(client.get('debt', '0'))
             lbl_total.text = f"[b][color=#FFD54F]{rub(grand_total)} \u20bd[/color][/b]"
+            if client.get('is_creditor'):
+                sum_box.clear_widgets()
+                sum_box.add_widget(self._settlement_panel(client))
             _today = datetime.now().strftime("%d.%m.%y")
             _net_days = netting_by_day(app, client.get('cid'))
             _net_today = _net_days.get(_today)
@@ -3699,8 +3790,9 @@ class ClientsScreen(Screen):
         scroll = ScrollView()
         content = BoxLayout(orientation='vertical', spacing=15, padding=15, size_hint_y=None)
         content.bind(minimum_height=content.setter('height'))
-        pop = TopMenuPopup(title="РЕДАКТИРОВАНИЕ КРЕДИТОРА", content=scroll, size_hint=(0.95, 0.85))
-        content.add_widget(Label(text="Изменить имя текущего:", font_size='18sp', color=(0.8, 0.8, 0.8, 1), size_hint_y=None, height=30))
+        pop = TopMenuPopup(title=f"ПЕЧАТНИК: {str(c.get('name', '')).upper()}", content=scroll, size_hint=(0.95, 0.85))
+        pop.background_color = GR_BG
+        content.add_widget(self._gr_auto_label("Имя", font='15sp', halign='left'))
         in_n = TextInput(background_normal='', background_active='', background_color=(0.17, 0.20, 0.27, 1), foreground_color=(1, 1, 1, 1), hint_text_color=(0.55, 0.6, 0.68, 1), cursor_color=(0.2, 0.75, 0.84, 1), text=c.get('name', ''), font_size='22sp', size_hint_y=None, height=90, multiline=False)
         content.add_widget(in_n)
         btn_box = BoxLayout(orientation='horizontal', spacing=10, size_hint_y=None, height=90)
@@ -3749,17 +3841,20 @@ class ClientsScreen(Screen):
         content.add_widget(btn_box)
 
         # материал исполнителя: МОЙ (мои рулоны у него — списываются метры) / ЕГО (только деньги ему)
-        content.add_widget(Label(text="Печатает на чьём материале:", font_size='18sp', color=(0.8, 0.8, 0.8, 1),
-                                 size_hint_y=None, height=30))
+        content.add_widget(self._gr_auto_label("На чьём материале он печатает мои заказы?", font='15sp', halign='left'))
         mat_box = BoxLayout(orientation='horizontal', spacing=10, size_hint_y=None, height=90)
-        btn_mine = RoundedButton(text="МОЙ", bold=True)
-        btn_his = RoundedButton(text="ЕГО", bold=True)
+        btn_mine = RoundedButton(text="НА МОЁМ", bold=True)
+        btn_his = RoundedButton(text="НА СВОЁМ", bold=True)
+        mat_hint = self._gr_auto_label("", font='14sp', halign='left')
 
         def _paint_mat():
             his = bool(c.get('own_material'))
             btn_his.bg_color = (0.2, 0.6, 0.4, 1) if his else (0.25, 0.28, 0.35, 1)
             btn_mine.bg_color = (0.2, 0.6, 0.4, 1) if not his else (0.25, 0.28, 0.35, 1)
-            
+            mat_hint.text = ("Сейчас: материал его. Я должен ему за заказ,\nметры с моих рулонов не списываются."
+                             if his else
+                             "Сейчас: материал мой. Я должен ему за печать,\nметры списываются с моих рулонов.")
+
         def _set_mat(his):
             if bool(c.get('own_material')) == his:
                 return
@@ -3779,14 +3874,10 @@ class ClientsScreen(Screen):
         mat_box.add_widget(btn_mine)
         mat_box.add_widget(btn_his)
         content.add_widget(mat_box)
-        mat_hint = Label(text="ЕГО — мой рулон не трогается,\nвся разница идёт в прибыль",
-                         font_size='13sp', color=(0.6, 0.62, 0.68, 1), halign='center', valign='middle',
-                         size_hint_y=None, height=_sp(40))
-        mat_hint.bind(size=lambda s_, v: setattr(s_, 'text_size', v))
         content.add_widget(mat_hint)
         content.add_widget(Widget(size_hint_y=None, height=10))
-        content.add_widget(Label(text="[b]--- ИЛИ ДОБАВИТЬ НОВОГО ---[/b]", markup=True, font_size='18sp', size_hint_y=None, height=40, color=(0.7,0.7,0.7,1)))
-        in_new = TextInput(background_normal='', background_active='', background_color=(0.17, 0.20, 0.27, 1), foreground_color=(1, 1, 1, 1), hint_text_color=(0.55, 0.6, 0.68, 1), cursor_color=(0.2, 0.75, 0.84, 1), hint_text="Имя нового (например: КОЗОВ)...", font_size='22sp', size_hint_y=None, height=90, multiline=False)
+        content.add_widget(self._gr_auto_label("Добавить другого печатника", font='15sp', halign='left'))
+        in_new = TextInput(background_normal='', background_active='', background_color=(0.17, 0.20, 0.27, 1), foreground_color=(1, 1, 1, 1), hint_text_color=(0.55, 0.6, 0.68, 1), cursor_color=(0.2, 0.75, 0.84, 1), hint_text="Имя нового: Козов", font_size='22sp', size_hint_y=None, height=90, multiline=False)
         content.add_widget(in_new)
         btn_add = RoundedButton(text="+ ДОБАВИТЬ НОВОГО", bg_color=(0.1, 0.5, 0.9, 1), height=90, size_hint_y=None, bold=True)
 
