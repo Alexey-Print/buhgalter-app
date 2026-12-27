@@ -7,7 +7,7 @@ import math
 import uuid
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from accounting import net_partners, JOURNAL_LIMIT, journal_balances, journal_entries, check_integrity, commit, creditor_is_referenced, number, money, ensure_ids, snapshot, restore, atomic_write, reverse_order, purchase_banner, clear_history, period_totals, prepare_android_storage, change_balance, payment_result, add_roll_log, printed_meters, consume_roll_for_order, roll_log_len, roll_log_trim, order_roll_color, parse_size, roll_length, netting_by_day
-from datetime import datetime
+from datetime import datetime, timedelta
 import transfer
 from collections import defaultdict
 
@@ -2702,8 +2702,16 @@ class ClientsScreen(Screen):
                 bal, t1, d1 = end, str(paid[-1].get('t', '')), day_of(paid[-1])
         return result
 
-    def show_settlement(self, client, limit=20):
-        """История расчётов по датам: сверху последний период, внутри — все действия по числам и итог."""
+    @staticmethod
+    def recent_periods(periods, days=31):
+        """Расчёты, закрытые за последний месяц, и текущий; последний виден всегда. Старые не удаляются."""
+        edge = (datetime.now() - timedelta(days=days)).strftime('%y%m%d')
+        return [p for i, p in enumerate(periods) if p['open'] or i == len(periods) - 1
+                or p['d2'][6:8] + p['d2'][3:5] + p['d2'][0:2] >= edge]
+
+    def show_settlement(self, client, limit=0):
+        """История расчётов по датам: сверху последний период, внутри — все действия по числам и итог.
+        limit=0 — только за последний месяц; больше нуля (кнопка «СТАРЫЕ») — столько последних расчётов."""
         app = App.get_running_app()
         if not app:
             return
@@ -2734,7 +2742,8 @@ class ClientsScreen(Screen):
         periods = self.settlement_periods(client)
         if len(periods) > 1 and periods[-1]['open'] and not periods[-1]['lines']:
             periods = periods[:-1]                     # после последней оплаты ещё ничего не было
-        for p in reversed(periods[-limit:]):
+        shown = periods[-limit:] if limit else self.recent_periods(periods)
+        for p in reversed(shown):
             if p['open']:
                 head = f"с {p['d1']} по сегодня" if p['d1'] else "по сегодня"
             else:
@@ -2751,11 +2760,13 @@ class ClientsScreen(Screen):
             card = self._gr_panel(box, pad=6)
             card.spacing = _sp(1)
             grid.add_widget(card)
-        if len(periods) > limit:
-            more = RoundedButton(text="ПОКАЗАТЬ РАНЬШЕ", bg_color=(0.22, 0.28, 0.4, 1), bold=True, font_size='14sp',
-                                 radius=GR_RADIUS, size_hint_y=None, height=_sp(38))
-            more.bind(on_release=lambda x: self.safe_transition(pop, self.show_settlement, client, limit + 40))
-            grid.add_widget(more)
+        if len(periods) > len(shown):
+            more = RoundedButton(text="СТАРЫЕ", bg_color=(0.22, 0.28, 0.4, 1), font_size='12sp', radius=GR_RADIUS,
+                                 size_hint=(None, None), width=_sp(90), height=_sp(28))
+            more.bind(on_release=lambda x: self.safe_transition(pop, self.show_settlement, client, len(shown) + 40))
+            hold = AnchorLayout(anchor_x='center', size_hint_y=None, height=_sp(32))
+            hold.add_widget(more)
+            grid.add_widget(hold)
         b_all = RoundedButton(text="ВСЕ ОПЛАТЫ И ПРАВКИ", bg_color=(0.12, 0.45, 0.42, 1), bold=True,
                               font_size='15sp', radius=GR_RADIUS, size_hint_y=None, height=_sp(40))
         b_all.bind(on_release=lambda x: self.show_debt_moves(client))

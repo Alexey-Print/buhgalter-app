@@ -68,6 +68,27 @@ class SettlementTotalsTests(unittest.TestCase):
         self.screen.show_settlement(c)
         self.screen.show_settlement(c, 1)
 
+    def test_only_last_month_shown(self):
+        from datetime import datetime, timedelta
+        def d(n):
+            return (datetime.now() - timedelta(days=n)).strftime('%Y-%m-%d 10:00:00')
+        c = self.card('0', [(d(90), 'оплата', '500', '0'), (d(60), 'заказ: 1x1', '0', '55'), (d(40), 'оплата', '55', '0'),
+                            (d(20), 'заказ: 1x1', '0', '55'), (d(10), 'оплата', '55', '0')])
+        ps = self.screen.settlement_periods(c)
+        self.assertEqual(len(ps), 4)
+        self.assertEqual(self.screen.recent_periods(ps), ps[2:])
+        self.assertEqual(self.screen.recent_periods(ps[:1]), ps[:1])      # последний расчёт виден всегда
+        n = len(self.app.journal)
+        self.screen.show_settlement(c)
+        self.press(self.popup('РАСЧЁТЫ: ОЛЕГ'), 'СТАРЫЕ')
+        import time                                   # окно со старыми открывается с задержкой — дождаться
+        for _ in range(40):
+            main.Clock.tick(); time.sleep(.03)
+        texts = [getattr(w, 'text', '') for w in self.popup('РАСЧЁТЫ: ОЛЕГ').walk()]
+        self.assertEqual(sum('ИТОГ' in x for x in texts), 3)      # видны все (пустой текущий не выводится)
+        self.assertNotIn('СТАРЫЕ', texts)
+        self.assertEqual(len(self.app.journal), n)
+
     def test_printer_window(self):
         i = len(self.app.clients) - 1
         self.screen.show_creditor_edit_popup(i)
