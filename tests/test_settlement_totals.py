@@ -50,6 +50,13 @@ class SettlementTotalsTests(unittest.TestCase):
         self.press(pop, 'НА МОЁМ')
         self.assertFalse(self.app.clients[i].get('own_material'))
 
+    def test_delete_asks_first(self):
+        self.screen.show_creditor_edit_popup(len(self.app.clients) - 1)
+        self.press(self.popup('ПЕЧАТНИК: ОЛЕГ'), 'УДАЛИТЬ')
+        self.assertTrue(any(c['name'] == 'ОЛЕГ' for c in self.app.clients))
+        self.press(self.popup('ВНИМАНИЕ'), 'ДА, УДАЛИТЬ')
+        self.assertFalse(any(c['name'] == 'ОЛЕГ' for c in self.app.clients))
+
 
 if __name__ == '__main__':
     unittest.main()

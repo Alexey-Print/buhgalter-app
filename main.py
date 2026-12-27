@@ -3835,7 +3835,29 @@ class ClientsScreen(Screen):
             pop.dismiss()
 
         btn_ok.bind(on_release=on_edit_save)
-        btn_del.bind(on_release=on_delete)
+
+        def ask_delete(instance):
+            if creditor_is_referenced(app, c):        # с заказами удалить нельзя — сразу объяснение
+                on_delete(instance)
+                return
+            box = BoxLayout(orientation='vertical', spacing=20, padding=20)
+            p_conf = AppPopup(title="ВНИМАНИЕ", content=box, size_hint=(0.85, 0.5))
+            lb = Label(text=f"Точно удалить печатника\n{str(c.get('name', '')).upper()}?",
+                       halign='center', valign='middle', font_size='18sp')
+            btn_yes = RoundedButton(text="ДА, УДАЛИТЬ", bg_color=(0.8, 0.2, 0.2, 1), height=100, size_hint_y=None, bold=True)
+
+            def on_yes(x):
+                if getattr(p_conf, 'is_dismissing_flag', False): return
+                p_conf.is_dismissing_flag = True
+                p_conf.dismiss()
+                on_delete(x)
+            btn_yes.bind(on_release=on_yes)
+            box.add_widget(lb)
+            box.add_widget(btn_yes)
+            box.add_widget(self.get_bottom_buttons(p_conf, cancel_text="ОТМЕНА"))
+            p_conf.open()
+
+        btn_del.bind(on_release=ask_delete)
         btn_box.add_widget(btn_ok)
         btn_box.add_widget(btn_del)
         content.add_widget(btn_box)

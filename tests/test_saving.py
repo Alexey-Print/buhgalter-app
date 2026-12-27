@@ -150,7 +150,15 @@ class SavingTests(unittest.TestCase):
         kozov = self.app.clients[-1]
         self.screen.show_creditor_edit_popup(self.idx(kozov))
         pop = self.top_popup()
-        self.assert_failed_then_retry(lambda: self.press('УДАЛИТЬ', pop),
+        def delete():                             # 4.49: сначала вопрос «Точно удалить?»
+            from kivy.core.window import Window
+            self.press('УДАЛИТЬ', pop)
+            Clock.tick()
+            ask = next(w for w in Window.children if getattr(w, 'title', '') == 'ВНИМАНИЕ'
+                       and not getattr(w, 'is_dismissing_flag', False))
+            self.assertTrue(any(c is kozov for c in self.app.clients))
+            self.press('ДА, УДАЛИТЬ', ask)
+        self.assert_failed_then_retry(delete,
                                       lambda: not any(c is kozov for c in self.app.clients))
 
     # --- step 8: global reset ---
