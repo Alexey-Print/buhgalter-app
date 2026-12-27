@@ -50,6 +50,24 @@ class SettlementTotalsTests(unittest.TestCase):
                               ('2026-12-26 13:00:00', 'взаимозачёт', '990', '700')])
         self.check(c, start=0.0, paid=None, before=None, after={'printed': 990.0, 'other': -290.0})
 
+    def test_periods_history(self):
+        h2 = {'source_oid': 'b', 'date': '27.12.26 12:00', 'desc': 'Настя 1x2 x1шт', 'sum': '110', 'price': '55'}
+        c = self.card('0', [('2026-12-18 10:00:00', 'оплата', '900', '-100'),
+                            ('2026-12-26 12:00:03', 'заказ: 3x6', '-100', '890'),
+                            ('2026-12-26 13:00:00', 'оплата', '890', '390'),
+                            ('2026-12-26 13:05:00', 'оплата', '390', '-110'),
+                            ('2026-12-27 12:00:02', 'заказ: 1x2', '-110', '0')], [self.H, h2])
+        ps = self.screen.settlement_periods(c)
+        self.assertEqual([(p['d1'], p['d2'], p['start'], p['end'], p['open']) for p in ps],
+                         [('', '18.12.26', 900.0, -100.0, False), ('18.12.26', '26.12.26', -100.0, -110.0, False),
+                          ('26.12.26', '', -110.0, 0.0, True)])
+        self.assertEqual([(l[0], l[2], l[3]) for l in ps[1]['lines']],
+                         [('26.12.26', 990.0, 'print'), ('26.12.26', -500.0, 'pay'), ('26.12.26', -500.0, 'pay')])
+        for p in ps:
+            self.assertAlmostEqual(p['start'] + sum(l[2] for l in p['lines']), p['end'])
+        self.screen.show_settlement(c)
+        self.screen.show_settlement(c, 1)
+
     def test_printer_window(self):
         i = len(self.app.clients) - 1
         self.screen.show_creditor_edit_popup(i)
