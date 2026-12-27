@@ -110,6 +110,27 @@ class SettlementTotalsTests(unittest.TestCase):
         self.press(self.popup('ИСТОРИЯ ЗАКАЗОВ'), 'ПОДРОБНО >')
         self.popup('РАСЧЁТЫ: ОЛЕГ')
 
+    def test_expand_orders(self):
+        from datetime import datetime
+        import time
+        day = datetime.now().strftime('%d.%m.%y 12:00')
+        self.card('0', [], [dict(self.H, source_oid=str(i), date=day) for i in range(40)])
+        self.screen.show_history_popup(len(self.app.clients) - 1)
+
+        def texts():
+            for _ in range(8):
+                main.Clock.tick(); time.sleep(.02)
+            return [str(getattr(w, 'text', '')) for w in self.popup('ИСТОРИЯ ЗАКАЗОВ').walk()]
+        before = texts()
+        self.assertIn('РАЗВЕРНУТЬ ВСЕ (40)', before)
+        self.press(self.popup('ИСТОРИЯ ЗАКАЗОВ'), 'РАЗВЕРНУТЬ ВСЕ (40)')
+        big = texts()
+        self.assertIn('СВЕРНУТЬ', big)
+        self.assertNotIn('ПОДРОБНО >', big)
+        self.assertIn('НАЗАД', big)
+        self.press(self.popup('ИСТОРИЯ ЗАКАЗОВ'), 'НАЗАД')     # «НАЗАД» сначала сворачивает
+        self.assertEqual(texts(), before)
+
     def test_printer_window(self):
         i = len(self.app.clients) - 1
         self.screen.show_creditor_edit_popup(i)

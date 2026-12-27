@@ -69,7 +69,7 @@ def format_num_simple(val):
     return money(val)
 
 
-APP_VERSION = "4.53"   # должна совпадать с version в buildozer.spec (проверяется тестом)
+APP_VERSION = "4.54"   # должна совпадать с version в buildozer.spec (проверяется тестом)
 
 
 def rub(val):
@@ -3369,17 +3369,48 @@ class ClientsScreen(Screen):
         list_frame.size_hint_y = None
         list_frame.height = 0
 
+        # заказы не помещаются — внизу рамки кнопка «РАЗВЕРНУТЬ»: всё остальное прячется, список на весь экран
+        list_open = [False]
+        all_blocks = []                                # все блоки окна по порядку (запоминаются один раз)
+        btn_expand = RoundedButton(text="", bg_color=GR_ACCENT, bold=True, font_size='14sp', radius=GR_RADIUS,
+                                   size_hint_y=None, height=_sp(32))
+
+        def _toggle_list(value=None):
+            list_open[0] = (not list_open[0]) if value is None else value
+            scroll.scroll_y = 1
+            _fit_later()
+        btn_expand.bind(on_release=lambda x: _toggle_list())
+
         def _fit_list(*a):
-            if not list_layout.children:
-                if list_frame.parent:
-                    popup_content.remove_widget(list_frame)
+            if not all_blocks:
+                for w in reversed(popup_content.children):
+                    if w is note_box:
+                        all_blocks.append(list_frame)
+                    all_blocks.append(w)
+            has = bool(list_layout.children)
+            if not has:
+                list_open[0] = False
+            stay = (header_card, date_block, list_frame, free_space, all_blocks[-1])   # последний — НАЗАД / ЗАКРЫТЬ
+            want = [w for w in all_blocks if (w is not list_frame or has) and (not list_open[0] or w in stay)]
+            if popup_content.children[::-1] != want:
+                popup_content.clear_widgets()
+                for w in want:
+                    popup_content.add_widget(w)
+            if not has:
                 return
-            if not list_frame.parent:                  # сразу над комментарием
-                popup_content.add_widget(list_frame, index=popup_content.children.index(note_box) + 1)
-            others = sum(w.height for w in popup_content.children if w not in (list_frame, free_space))
-            gaps = popup_content.spacing * (len(popup_content.children) - 1) + 24
-            room = popup_content.height - others - gaps
-            list_frame.height = max(_sp(60), min(list_layout.minimum_height + 24, room))
+            others = sum(w.height for w in want if w not in (list_frame, free_space))
+            room = popup_content.height - others - popup_content.spacing * (len(want) - 1) - 24
+            need = list_layout.minimum_height + 24
+            show_btn = list_open[0] or need > room + 1
+            if show_btn:
+                need += btn_expand.height + list_frame.spacing
+                btn_expand.text = "СВЕРНУТЬ" if list_open[0] else f"РАЗВЕРНУТЬ ВСЕ ({sum(len(r.children) > 1 for r in list_layout.children)})"
+            if show_btn != bool(btn_expand.parent):
+                if show_btn:
+                    list_frame.add_widget(btn_expand)
+                else:
+                    list_frame.remove_widget(btn_expand)
+            list_frame.height = max(_sp(60), min(need, room))
         _fit_later = Clock.create_trigger(_fit_list, -1)
         list_layout.bind(minimum_height=_fit_later, children=_fit_later)
         popup_content.bind(height=_fit_later, minimum_height=_fit_later)
@@ -3393,6 +3424,9 @@ class ClientsScreen(Screen):
         )
         def _hist_back_cb():
             if getattr(pop, 'is_dismissing_flag', False): return
+            if list_open[0]:                           # развёрнутый список — сначала свернуть
+                _toggle_list(False)
+                return
             if current_viewed_date[0] == current_date_str:
                 pop.is_dismissing_flag = True
                 pop.dismiss()
@@ -3493,6 +3527,8 @@ class ClientsScreen(Screen):
         current_viewed_date = [current_date_str]
 
         def refresh_history_view(date_str):
+            if current_viewed_date[0] != date_str:     # другой день — снова обычный вид
+                list_open[0] = False
             current_viewed_date[0] = date_str
             if btn_add_pos is not None:
                 btn_add_pos.text = "+ ПОЗИЦИЯ"
