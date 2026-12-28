@@ -6,7 +6,7 @@ import time
 import math
 import uuid
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from accounting import net_partners, JOURNAL_LIMIT, journal_balances, journal_entries, check_integrity, commit, creditor_is_referenced, number, money, ensure_ids, snapshot, restore, atomic_write, reverse_order, purchase_banner, clear_history, period_totals, prepare_android_storage, change_balance, payment_result, add_roll_log, printed_meters, consume_roll_for_order, roll_log_len, roll_log_trim, order_roll_color, parse_size, roll_length, netting_by_day
+from accounting import net_partners, JOURNAL_LIMIT, journal_balances, journal_entries, check_integrity, commit, creditor_is_referenced, number, money, ensure_ids, snapshot, restore, atomic_write, reverse_order, purchase_banner, clear_history, period_totals, prepare_android_storage, change_balance, payment_result, add_roll_log, printed_meters, consume_roll_for_order, roll_log_len, roll_log_trim, order_roll_color, parse_size, roll_length, netting_by_day, is_ordinary_client
 from datetime import datetime, timedelta
 import transfer
 from collections import defaultdict
@@ -2512,12 +2512,14 @@ class ClientsScreen(Screen):
         rows = []
         for h in list(client.get('archived_history') or []) + list(client.get('history') or []):
             k = _key(h.get('date'))
-            if not h.get('source_oid') or (t1 and k <= t1[:16]) or (t2 and k > t2[:16]):
+            if bool(h.get('source_oid')) != bool(client.get('is_creditor')) or (t1 and k <= t1[:16]) or (t2 and k > t2[:16]):
                 continue
             desc = str(h.get('desc', ''))
             m = re.search(r'\d', desc)
             name = desc[:m.start()].strip() if m else desc
             sz = parse_size(desc)
+            if not client.get('is_creditor'):          # клиенту: кто печатал; без размеров — доп / такси
+                name = (f"Печатал {h.get('creditor_name') or 'исполнитель'}" if h.get('via_malevich') else 'Печатал сам') if sz else desc
             m2 = (sz[0] * sz[1] * sz[2]) if sz else 0.0
             day = str(h.get('date', ''))[:8]
             if rows and rows[-1]['day'] == day and rows[-1]['name'] == name:
@@ -2527,6 +2529,33 @@ class ClientsScreen(Screen):
                 rows.append({'day': day, 'name': name, 'm2': m2, 'sum': safe_float(h.get('sum'))})
         return rows
 
+    @staticmethod
+    def _client_orders(events):
+        """Заказы клиента по журналу: (печать — сумма, м² или None, если были исправления; доп и такси — сумма)."""
+        printed = extra = m2 = 0.0
+        exact = True
+        for e in events:
+            op = str(e.get('op') or '')
+            if not op.startswith(('заказ', 'исправление заказа', 'удаление заказа', 'откат исправления')):
+                continue
+            d = safe_float(e.get('now')) - safe_float(e.get('was'))
+            sz = parse_size(op.split(': ', 1)[-1])
+            if op.startswith(('исправление', 'откат')):
+                exact = False
+            if sz:
+                printed += d
+                m2 += sz[0] * sz[1] * sz[2] * (-1 if op.startswith('удаление') else 1)
+            else:
+                extra += d
+        return round(printed, 2), (round(m2, 2) if exact else None), round(extra, 2)
+
+    def _partner_card(self, client):
+        """Вторая карточка того же человека (клиент ↔ печатник) или None."""
+        app = App.get_running_app()
+        cid = client.get('partner_cid')
+        return next((c for c in app.clients if cid and c.get('cid') == cid and c is not client
+                     and bool(c.get('is_creditor')) != bool(client.get('is_creditor'))), None)
+
     def settlement_totals(self, client):
         """Общие суммы от прошлой оплаты до сегодня (по журналу, всегда сходятся с текущим долгом):
         start + before(напечатал, закупка, прочее) − paid + after(то же) = now.
@@ -2535,6 +2564,8 @@ class ClientsScreen(Screen):
         cid = client.get('cid')
         jr = [e for e in (getattr(app, 'journal', None) or []) if cid and e.get('cid') == cid
               and abs(safe_float(e.get('now')) - safe_float(e.get('was'))) > 0.004]
+        if not client.get('is_creditor') and jr and jr[0].get('was') is None:
+            jr = jr[1:]                                # карточку завели уже с долгом — это «было», а не заказ
         now = round(safe_float(client.get('debt')), 2)
         groups = []                                    # оплаты; несколько подряд — одной суммой
         for i, e in enumerate(jr):
@@ -2559,8 +2590,15 @@ class ClientsScreen(Screen):
                 printed = delta
             printed, bought = round(printed, 2), round(bought, 2)
             m2 = round(sum(r['m2'] for r in rows), 2) if abs(total - printed) < 0.01 else 0.0
-            return {'printed': printed, 'm2': m2, 'bought': bought,
-                    'other': round(delta - printed - bought, 2), 'rows': rows}
+            res = {'printed': printed, 'm2': m2, 'bought': bought,
+                   'other': round(delta - printed - bought, 2), 'rows': rows, 'extra': 0.0,
+                   'net_only': all(e.get('op') == 'взаимозачёт' for e in events
+                                   if not str(e.get('op') or '').startswith(
+                                       ('заказ', 'исправление заказа', 'удаление заказа', 'откат исправления', 'закупка')))}
+            if not client.get('is_creditor'):
+                own, own_m2, extra = self._client_orders(events)
+                res.update(printed=own, extra=extra, m2=m2 if own_m2 is None else own_m2)
+            return res
 
         def day_of(e):
             t = str(e.get('t', ''))
@@ -2594,9 +2632,10 @@ class ClientsScreen(Screen):
         hold.add_widget(lb)
         return hold
 
-    def _settlement_panel(self, client, on_open=None):
+    def _settlement_panel(self, client, on_open=None, on_partner=None):
         """Панель «от прошлой оплаты до сегодня»: было → напечатал → отдал → (напечатал после) → итог."""
         t = self.settlement_totals(client)
+        mine = bool(client.get('is_creditor'))         # печатник — мой долг ему; клиент — его долг мне
 
         def bal(v, debt, pre, zero):                   # (подпись, сумма, цвет): долг или предоплата
             if v > 0.004:
@@ -2610,29 +2649,42 @@ class ClientsScreen(Screen):
 
         def added(g, word):
             out = []
+            if not mine and g['m2'] > 0:               # всё печатал сам — так и написать
+                who = {x['name'] for x in g['rows'] if x['m2'] > 0}
+                if who == {'Печатал сам'}:
+                    word = {'Напечатано': 'Я напечатал', 'Потом напечатано': 'Потом напечатал'}.get(word, word)
             if abs(g['printed']) > 0.004:
                 m2 = f"  [color=#5FD3FF]{format_num_simple(g['m2'])} м²[/color]" if g['m2'] > 0 else ''
                 out.append((word + m2, ('−' if g['printed'] < 0 else '') + f"{rub(abs(g['printed']))} р", '#FFB74D'))
             if abs(g['bought']) > 0.004:
                 out.append(('Закупка рулона', sgn(g['bought']), '#FFB74D'))
+            if abs(g['extra']) > 0.004:
+                out.append(('Доп. работы, такси', ('−' if g['extra'] < 0 else '') + f"{rub(abs(g['extra']))} р", '#FFB74D'))
             if abs(g['other']) > 0.004:
-                out.append(('Зачёт и прочее', sgn(g['other']), '#FFB74D'))
+                out.append(('Взаимозачёт' if g['net_only'] else 'Зачёт и прочее', sgn(g['other']), '#FFB74D'))
             return out
-        lines = [bal(t['start'], 'Я был должен', 'Была предоплата', 'Был в расчёте')]
+        w_first, w_then = ('Он мне напечатал', 'Потом напечатал') if mine else ('Напечатано', 'Потом напечатано')
+        lines = [bal(t['start'], 'Я был должен' if mine else 'Было долга', 'Была предоплата', 'Был в расчёте')]
         if t['before']:
-            lines += added(t['before'], 'Он напечатал')
+            lines += added(t['before'], w_first)
         if t['paid'] is not None:
             if t['kind'] == 'оплата':
-                lines.append((f"Я отдал {t['day'][:5]}", f"{rub(abs(t['paid']))} р", '#FFFFFF'))
+                lines.append((f"{'Я отдал' if mine else 'Оплата'} {t['day'][:5]}", f"{rub(abs(t['paid']))} р", '#FFFFFF'))
             else:
                 word = 'Обнулил' if t['kind'] == 'обнуление исполнителя' else 'Исправил сам'
                 lines.append((f"{word} {t['day'][:5]}", sgn(-t['paid']), '#FFFFFF'))
-        lines += added(t['after'], 'Потом напечатал' if t['paid'] is not None else 'Он напечатал')
-        lines.append(bal(t['now'], 'ИТОГ: Я ДОЛЖЕН', 'ИТОГ: ПРЕДОПЛАТА', 'ИТОГ: В РАСЧЁТЕ'))
+        lines += added(t['after'], w_then if t['paid'] is not None else w_first)
+        lines.append(bal(t['now'], 'ИТОГ: Я ДОЛЖЕН' if mine else 'ИТОГ: ДОЛЖЕН МНЕ', 'ИТОГ: ПРЕДОПЛАТА', 'ИТОГ: В РАСЧЁТЕ'))
 
         head = f"с {t['since']} по сегодня" if t['since'] else "с начала по сегодня"
         top = BoxLayout(size_hint_y=None, height=_sp(28), spacing=_sp(6))
         top.add_widget(self._fit_cell(f"[color=#9EABBD]{head}[/color]", 13, 'left', 1))
+        if on_partner:                                 # тот же человек — и клиент, и печатник: переход между карточками
+            b_part = RoundedButton(text="ЕГО ЗАКАЗЫ >" if mine else "ОН МНЕ ПЕЧАТАЛ >", bg_color=(0.12, 0.45, 0.42, 1),
+                                   bold=True, font_size='11sp', radius=GR_RADIUS,
+                                   size_hint=(None, None), width=_sp(94 if mine else 118), height=_sp(28))
+            b_part.bind(on_release=lambda x: on_partner())
+            top.add_widget(b_part)
         if on_open:                                    # видно, что можно открыть полную историю расчётов
             b_open = RoundedButton(text="ПОДРОБНО >", bg_color=GR_ACCENT, bold=True, font_size='12sp', radius=GR_RADIUS,
                                    size_hint=(None, None), width=_sp(104), height=_sp(28))
@@ -2673,6 +2725,8 @@ class ClientsScreen(Screen):
         def is_order(op):
             return op.startswith(('заказ', 'исправление заказа', 'удаление заказа', 'откат исправления'))
         pays = ('оплата', 'правка долга', 'обнуление исполнителя')
+        if not client.get('is_creditor') and jr and jr[0].get('was') is None:
+            jr = jr[1:]
         parts, cur = [], []                            # [(события, оплаты)...]; оплаты и правки подряд — в одном периоде
         for i, e in enumerate(jr):
             if e.get('op') in pays:
@@ -2697,15 +2751,23 @@ class ClientsScreen(Screen):
                 for r in rows:
                     m2 = f"  [color=#5FD3FF]{format_num_simple(round(r['m2'], 2))} м²[/color]" if r['m2'] > 0 else ''
                     lines.append((r['day'], escape_markup(r['name'] or 'Заказ') + m2, round(r['sum'], 2), 'print'))
+            by_day = not by_rows and not client.get('is_creditor')
+            if by_day:                                 # клиент, заказы дописаны задним числом — по дням записи
+                for day in dict.fromkeys(day_of(e) for e in events):
+                    own, m2, extra = self._client_orders([e for e in events if day_of(e) == day])
+                    if abs(own) > 0.004:
+                        lines.append((day, 'Напечатано' + (f"  [color=#5FD3FF]{format_num_simple(m2)} м²[/color]" if m2 else ''), own, 'print'))
+                    if abs(extra) > 0.004:
+                        lines.append((day, 'Доп. работы, такси', extra, 'print'))
             for e in events:
                 op = str(e.get('op') or '')
-                if by_rows and is_order(op):
+                if (by_rows or by_day) and is_order(op):
                     continue
                 d = round(safe_float(e.get('now')) - safe_float(e.get('was')), 2)
                 lines.append((day_of(e), escape_markup(op[:1].upper() + op[1:]), d, 'print' if is_order(op) else 'other'))
             lines.sort(key=lambda x: (x[0][6:8], x[0][3:5], x[0][0:2]))
             for e in paid:
-                word = {'оплата': 'Я отдал', 'правка долга': 'Исправил сам'}.get(e.get('op'), 'Обнулил')
+                word = {'оплата': 'Я отдал' if client.get('is_creditor') else 'Оплата', 'правка долга': 'Исправил сам'}.get(e.get('op'), 'Обнулил')
                 lines.append((day_of(e), word, round(safe_float(e.get('now')) - safe_float(e.get('was')), 2),
                               'pay' if e.get('op') == 'оплата' else 'fix'))
             end = round(safe_float(paid[-1].get('now')), 2) if paid else now
@@ -2738,7 +2800,7 @@ class ClientsScreen(Screen):
             if v < -0.004:
                 return f"[color=#8FE6B0]предоплата {rub(abs(v))} р[/color]"
             if v > 0.004:
-                return f"[color=#FF8A80]я должен {rub(v)} р[/color]"
+                return f"[color=#FF8A80]{'я должен' if client.get('is_creditor') else 'долг'} {rub(v)} р[/color]"
             return "[color=#AAB4C8]в расчёте, 0[/color]"
 
         def line(left, right, h=20):
@@ -3305,7 +3367,13 @@ class ClientsScreen(Screen):
         # исполнителю — общие суммы: был должен / отдал / осталось / напечатали / стало
         sum_box = BoxLayout(orientation='vertical', size_hint_y=None, height=0)
         sum_box.bind(minimum_height=sum_box.setter('height'))
-        if client.get('is_creditor'):
+        _totals = client.get('is_creditor') or is_ordinary_client(app, client)   # 4.55: и у клиентов
+        _partner = self._partner_card(client) if _totals else None
+        _tight = _totals and not client.get('is_creditor')   # у клиента больше кнопок: место — списку заказов
+        if _tight:
+            header_card.height = 124
+            header_card.padding = [26, 8, 26, 8]
+        if _totals:
             popup_content.add_widget(sum_box)
 
         # ── ПАНЕЛЬ ФИЛЬТРА: дата | сумма/метры за день | ранее ──
@@ -3416,7 +3484,8 @@ class ClientsScreen(Screen):
         popup_content.bind(height=_fit_later, minimum_height=_fit_later)
         note_box.bind(height=_fit_later)
 
-        popup_content.add_widget(Widget(size_hint_y=None, height=10))
+        if not _tight:
+            popup_content.add_widget(Widget(size_hint_y=None, height=10))
 
         btn_all_orders = RoundedButton(
             text="ВСЕ ЗАКАЗЫ /\nКОПИРОВАТЬ", bg_color=(0.13, 0.38, 0.7, 1),
@@ -3514,7 +3583,8 @@ class ClientsScreen(Screen):
         actions_wrap.add_widget(actions_row)
         actions_wrap.add_widget(Widget(size_hint_x=0.0625))
         popup_content.add_widget(actions_wrap)
-        popup_content.add_widget(Widget(size_hint_y=None, height=8))
+        if not _tight:
+            popup_content.add_widget(Widget(size_hint_y=None, height=8))
 
         pop = TopMenuPopup(title="ИСТОРИЯ ЗАКАЗОВ", content=popup_content, size_hint=(0.95, 0.9))
         pop.title_size = '20sp'
@@ -3544,9 +3614,11 @@ class ClientsScreen(Screen):
             day_total = sum(safe_float(item.get('sum', '0')) for _, item in filtered_items)
             grand_total = safe_float(client.get('debt', '0'))
             lbl_total.text = f"[b][color=#FFD54F]{rub(grand_total)} \u20bd[/color][/b]"
-            if client.get('is_creditor'):
+            if _totals:
                 sum_box.clear_widgets()
-                _panel = self._settlement_panel(client, on_open=lambda: self.show_settlement(client))
+                _panel = self._settlement_panel(
+                    client, on_open=lambda: self.show_settlement(client),
+                    on_partner=(lambda: self.safe_transition(pop, self._reopen_history, _partner)) if _partner else None)
                 _tap = ClickBox(orientation='vertical', size_hint_y=None, height=_panel.height)
                 _panel.bind(height=_tap.setter('height'))
                 _tap.add_widget(_panel)
@@ -3555,7 +3627,7 @@ class ClientsScreen(Screen):
             _today = datetime.now().strftime("%d.%m.%y")
             _net_days = netting_by_day(app, client.get('cid'))
             _net_today = _net_days.get(_today)
-            if _net_today:
+            if _net_today and not _tight:              # у клиента взаимозачёт уже виден в общих суммах
                 lbl_net_note.text = f"зачтено: {rub(_net_today)} \u20bd"
                 lbl_net_note.height = 30
                 left_box.spacing = 8
@@ -3563,7 +3635,7 @@ class ClientsScreen(Screen):
             else:
                 lbl_net_note.text = ""
                 lbl_net_note.height = 0
-                left_box.spacing = 22
+                left_box.spacing = 4 if _tight else 22
                 left_box.size_hint_x, lbl_total.size_hint_x = 0.42, 0.58
             _net_day = _net_days.get(date_str)
             _dp = date_str.split('.')
